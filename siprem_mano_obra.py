@@ -2165,16 +2165,40 @@ def descargar_siprem():
             red = []                                     # lo que responde SIPREM después del clic (para diagnosticar)
             def _resp(r):
                 try:
-                    red.append(f"{r.status} {r.headers.get('content-type','')[:40]} {r.headers.get('content-disposition','')[:60]} {r.url[:110]}")
+                    if "ajax_Estadisticas" in r.url:
+                        return                               # las notificaciones de SIPREM no importan
+                    red.append(f"{r.status} {r.headers.get('content-type','')[:40]} {r.headers.get('content-disposition','')[:60]} {r.url}")
                 except Exception:
                     pass
-            page.on("response", _resp)
+            context.on("response", _resp)              # todas las pestañas, también las que abra SIPREM
             page.click('button:has-text("Descargar"), input[value="Descargar"], a:has-text("Descargar")')
             espera = 240 if "materiales" in titulo.lower() else 90
             limite = time.time() + espera               # el de materiales es más pesado
             while not llegadas and time.time() < limite:
                 page.wait_for_timeout(1000)
+            archivo_red = None
             if not llegadas:
+                # plan B: si SIPREM mandó el archivo como respuesta (en una pestaña aparte), se baja directo
+                for r in reversed(red):
+                    partes = r.split(" ")
+                    if any(t in r.lower() for t in ("attachment", "spreadsheet", "excel", "zip", "csv", "octet-stream")):
+                        archivo_red = partes[-1]
+                        break
+            if not llegadas and archivo_red:
+                print(f"  Se baja directo desde: {archivo_red}")
+                resp = context.request.get(archivo_red, timeout=300_000)
+                cd = resp.headers.get("content-disposition", "")
+                m = re.search(r'filename="?([^";]+)', cd)
+                destino = carpeta / (m.group(1) if m else f"{titulo.replace(' ', '_')}_{DESDE}_{HASTA}.xlsx")
+                destino.write_bytes(resp.body())
+                class _D:
+                    suggested_filename = destino.name
+                    def save_as(self, ruta):
+                        if str(ruta) != str(destino):
+                            shutil.copy(destino, ruta)
+                llegadas.append(_D())
+            if not llegadas:
+                print(f"  Pestañas abiertas: {[pg.url[:100] for pg in context.pages]}")
                 try:
                     os.makedirs(os.path.join(DIR_BASE, "ERRORES"), exist_ok=True)
                     for i, pg in enumerate(context.pages):
