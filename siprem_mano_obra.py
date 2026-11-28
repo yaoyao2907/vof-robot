@@ -2158,8 +2158,10 @@ def descargar_siprem():
 
             # la descarga puede llegar en esta pestaña o en una que SIPREM abra aparte
             llegadas = []
-            page.on("download", llegadas.append)
-            context.on("page", lambda pg: pg.on("download", llegadas.append))
+            def _llego(d):
+                llegadas.append(d)
+            page.on("download", _llego)
+            context.on("page", lambda pg: pg.on("download", _llego))
             page.click('button:has-text("Descargar"), input[value="Descargar"], a:has-text("Descargar")')
             limite = time.time() + 90                   # 1 minuto y medio; si no llega, se deja la captura
             while not llegadas and time.time() < limite:
