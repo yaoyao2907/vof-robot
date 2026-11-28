@@ -455,6 +455,28 @@ def buscar(directorio, descripcion):
     return max(encontrados, key=os.path.getmtime)
 
 
+def leer_excel_cualquiera(ruta):
+    """SIPREM a veces entrega un .xls que por dentro es una tabla HTML o texto: se mira el contenido, no el nombre."""
+    with open(ruta, "rb") as f:
+        ini = f.read(8)
+    if ini.startswith(b"PK"):
+        return pd.read_excel(ruta, header=None, skiprows=FILAS_A_SALTAR, dtype=object, engine="openpyxl")
+    if ini.startswith(b"\xd0\xcf\x11\xe0"):
+        return pd.read_excel(ruta, header=None, skiprows=FILAS_A_SALTAR, dtype=object, engine="xlrd")
+    with open(ruta, "rb") as f:
+        txt = f.read().decode("utf-8", "ignore") if True else ""
+    if "<table" in txt.lower():
+        from io import StringIO
+        tablas = pd.read_html(StringIO(txt), header=None)
+        df = max(tablas, key=len).astype(object)
+        df.columns = range(df.shape[1])
+        return df.iloc[FILAS_A_SALTAR:].reset_index(drop=True) if FILAS_A_SALTAR else df
+    try:
+        return pd.read_csv(ruta, header=None, skiprows=FILAS_A_SALTAR, dtype=object, sep=None, engine="python", encoding="latin-1")
+    except Exception:
+        sys.exit(f"ERROR: {os.path.basename(ruta)} no es Excel ni CSV. Empieza con: {txt[:200]!r}")
+
+
 def cargar(ruta, ncols, nombres, col_orden):
     if ruta.lower().endswith(".csv"):
         df = None
@@ -468,7 +490,7 @@ def cargar(ruta, ncols, nombres, col_orden):
         if df is None:
             sys.exit(f"No pude leer el CSV: {os.path.basename(ruta)}")
     else:
-        df = pd.read_excel(ruta, header=None, skiprows=FILAS_A_SALTAR, dtype=object)
+        df = leer_excel_cualquiera(ruta)
     df = df.reindex(columns=range(ncols))
     # si la primera fila es encabezado (no tiene dígitos en la columna de orden) se descarta
     if len(df) and not re.search(r"\d", norm(df.iloc[0, col_orden])):
@@ -741,15 +763,14 @@ def main():
     con_cobro = {o for o, d in mo.groupby("_orden")["_desc"] if any(x in cobrables for x in d)}
     cambiadas = ordenes_cambiadas(mo)
     revisar_actas_viejas(mo, [o for o in mo["_orden"].unique() if o and o not in excluidas and o in con_cobro])
-    cats = cargar_categorias() if excluidas else {}
-    nic_de = dict(zip(mo["_orden"], mo["_nic"]))
+    # El estrato SIEMPRE sale del acta en PDF (TIPO CLIENTE); ya no se usa el archivo CATEGORIAS
     cat_orden = {}
     for o in mo["_orden"].unique():
         if o:
-            cat_orden[o] = cats.get(nic_de.get(o)) if o in excluidas else categoria_del_acta(o)
+            cat_orden[o] = categoria_del_acta(o)
     sin_acta = sum(cat_orden[o] is None for o in cat_orden if o not in excluidas and o in con_cobro)
     print(f"Categorías: {len(cat_orden) - len(excluidas) - sin_acta} del acta (TIPO CLIENTE), "
-          f"{sin_acta} sin acta (quedan en REVISAR), {len(excluidas)} de CATEGORIAS "
+          f"{sin_acta} sin acta (quedan en REVISAR), {len(excluidas)} sin cobro que no se validan "
           f"({' / '.join(NO_DESCARGAR_ACTA)})")
     mo["_cat"] = mo["_orden"].map(cat_orden)  # None si no se encontró
     mo["_sinacta"] = mo["_orden"].map(lambda o: o not in excluidas and o in con_cobro and cat_orden.get(o) is None)
@@ -2162,19 +2183,67 @@ def descargar_siprem():
                 llegadas.append(d)
             page.on("download", _llego)
             context.on("page", lambda pg: pg.on("download", _llego))
+            red = []                                     # lo que responde SIPREM después del clic (para diagnosticar)
+            archivo_resp = []                            # la respuesta que trae el archivo (Excel/zip/csv)
+            def _resp(r):
+                try:
+                    h = (r.headers.get("content-type", "") + " " + r.headers.get("content-disposition", "")).lower()
+                    if any(t in h for t in ("attachment", "spreadsheet", "excel", "zip", "csv", "octet-stream")):
+                        archivo_resp.append(r)
+                    if "ajax_Estadisticas" in r.url:
+                        return                               # las notificaciones de SIPREM no importan
+                    red.append(f"{r.status} {r.headers.get('content-type','')[:40]} {r.headers.get('content-disposition','')[:60]} {r.url}")
+                except Exception:
+                    pass
+            context.on("response", _resp)              # todas las pestañas, también las que abra SIPREM
             page.click('button:has-text("Descargar"), input[value="Descargar"], a:has-text("Descargar")')
-            limite = time.time() + 90                   # 1 minuto y medio; si no llega, se deja la captura
-            while not llegadas and time.time() < limite:
+            espera = 360 if "materiales" in titulo.lower() else 90
+            limite = time.time() + espera               # el de materiales es más pesado
+            while not llegadas and not archivo_resp and time.time() < limite:
                 page.wait_for_timeout(1000)
+            if not llegadas and archivo_resp:
+                page.wait_for_timeout(3000)                 # por si el navegador alcanza a entregarlo como descarga
+            if not llegadas and archivo_resp:
+                # SIPREM mandó el archivo como respuesta del formulario: se toma esa respuesta tal cual
+                r = archivo_resp[-1]
+                cd = r.headers.get("content-disposition", "")
+                m = re.search(r'filename="?([^";]+)', cd)
+                nombre_r = m.group(1) if m else f"{titulo.replace(' ', '_')}_{DESDE}_{HASTA}.xlsx"
+                contenido = None
+                try:
+                    contenido = r.body()
+                except Exception:
+                    req = r.request                      # no se pudo leer: se repite la misma petición
+                    print(f"  Se repite la petición {req.method} de {titulo}...")
+                    if req.method == "POST":
+                        resp2 = context.request.post(req.url, data=req.post_data, timeout=600_000,
+                                                     headers={"content-type": req.headers.get("content-type", "application/x-www-form-urlencoded")})
+                    else:
+                        resp2 = context.request.get(req.url, timeout=600_000)
+                    contenido = resp2.body()
+                destino = carpeta / nombre_r
+                destino.write_bytes(contenido)
+                print(f"  Tomado de la respuesta de SIPREM: {nombre_r} ({len(contenido) // 1024} KB, empieza con {contenido[:8]!r})")
+                class _D:
+                    suggested_filename = destino.name
+                    def save_as(self, ruta):
+                        if str(ruta) != str(destino):
+                            shutil.copy(destino, ruta)
+                llegadas.append(_D())
             if not llegadas:
+                print(f"  Pestañas abiertas: {[pg.url[:100] for pg in context.pages]}")
                 try:
                     os.makedirs(os.path.join(DIR_BASE, "ERRORES"), exist_ok=True)
                     for i, pg in enumerate(context.pages):
                         pg.screenshot(path=os.path.join(DIR_BASE, "ERRORES", f"descarga_{titulo.replace(' ', '_')}_{i}.png"), full_page=True)
                 except Exception:
                     pass
-                raise RuntimeError(f"SIPREM no entregó el archivo de {titulo} en 90 segundos (captura en ERRORES)")
+                print("  Lo que respondió SIPREM después del clic:")
+                for x in red[-25:]:
+                    print("    " + x)
+                raise RuntimeError(f"SIPREM no entregó el archivo de {titulo} en {espera} segundos (captura en ERRORES)")
             download = llegadas[0]
+            print(f"  Llegó en {int(time.time() - (limite - espera))} segundos")
             nombre = download.suggested_filename or f"{titulo}_{DESDE}_{HASTA}.xlsx"
             destino = carpeta / nombre
             download.save_as(str(destino))
