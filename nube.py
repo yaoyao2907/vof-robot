@@ -64,15 +64,35 @@ def preparar():
     bajar_patron("RESULTADO", "acumulado_resultados.xlsx")
     bajar_patron("CAMBIOS REALIZADOS", "cambios_realizados.xlsx")
     bajar_patron("VIDEOS", "videos_consolidado.xlsx")
+    registrar_cache()
+
+
+def registrar_cache():
+    """Las actas que GitHub guardó de corridas anteriores (caché) ya están: no se bajan ni se suben otra vez."""
+    d = os.path.join(BASE, "ORDENES")
+    n = 0
+    if os.path.isdir(d):
+        for nom in os.listdir(d):
+            ruta = os.path.abspath(os.path.join(d, nom))
+            if nom.lower().endswith(".pdf") and os.path.getsize(ruta) > 0:
+                BAJADOS[ruta] = os.path.getmtime(ruta)
+                n += 1
+    print(f"Actas guardadas de corridas anteriores (caché de GitHub): {n}")
 
 
 def bajar_actas(ordenes):
-    """Antes de descargar actas de SIPREM: trae de Drive las que ya estaban guardadas."""
+    """Antes de descargar actas de SIPREM: trae de Drive solo las que faltan (de a 6 al tiempo)."""
+    from concurrent.futures import ThreadPoolExecutor
+    d = os.path.join(BASE, "ORDENES")
     quiero = {f"{o}.pdf" for o in ordenes}
-    hay = [a for a in lista("ORDENES") if a["nombre"] in quiero]
-    print(f"Actas: {len(hay)} de {len(quiero)} ya estaban en Drive; se bajan de ahí.")
-    for a in hay:
-        bajar("ORDENES", a)
+    faltan = {n for n in quiero if not (os.path.exists(os.path.join(d, n)) and os.path.getsize(os.path.join(d, n)) > 0)}
+    hay = [a for a in lista("ORDENES") if a["nombre"] in faltan] if faltan else []
+    print(f"Actas: {len(quiero) - len(faltan)} ya estaban aquí, {len(hay)} se bajan de Drive, "
+          f"{len(faltan) - len(hay)} se descargan de SIPREM.")
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for i, _ in enumerate(ex.map(lambda a: bajar("ORDENES", a), hay), 1):
+            if i % 25 == 0 or i == len(hay):
+                print(f"  {i} de {len(hay)} bajadas de Drive")
 
 
 def subir_cambios():
