@@ -2162,8 +2162,16 @@ def descargar_siprem():
                 llegadas.append(d)
             page.on("download", _llego)
             context.on("page", lambda pg: pg.on("download", _llego))
+            red = []                                     # lo que responde SIPREM después del clic (para diagnosticar)
+            def _resp(r):
+                try:
+                    red.append(f"{r.status} {r.headers.get('content-type','')[:40]} {r.headers.get('content-disposition','')[:60]} {r.url[:110]}")
+                except Exception:
+                    pass
+            page.on("response", _resp)
             page.click('button:has-text("Descargar"), input[value="Descargar"], a:has-text("Descargar")')
-            limite = time.time() + 90                   # 1 minuto y medio; si no llega, se deja la captura
+            espera = 240 if "materiales" in titulo.lower() else 90
+            limite = time.time() + espera               # el de materiales es más pesado
             while not llegadas and time.time() < limite:
                 page.wait_for_timeout(1000)
             if not llegadas:
@@ -2173,8 +2181,12 @@ def descargar_siprem():
                         pg.screenshot(path=os.path.join(DIR_BASE, "ERRORES", f"descarga_{titulo.replace(' ', '_')}_{i}.png"), full_page=True)
                 except Exception:
                     pass
-                raise RuntimeError(f"SIPREM no entregó el archivo de {titulo} en 90 segundos (captura en ERRORES)")
+                print("  Lo que respondió SIPREM después del clic:")
+                for x in red[-25:]:
+                    print("    " + x)
+                raise RuntimeError(f"SIPREM no entregó el archivo de {titulo} en {espera} segundos (captura en ERRORES)")
             download = llegadas[0]
+            print(f"  Llegó en {int(time.time() - (limite - espera))} segundos")
             nombre = download.suggested_filename or f"{titulo}_{DESDE}_{HASTA}.xlsx"
             destino = carpeta / nombre
             download.save_as(str(destino))
