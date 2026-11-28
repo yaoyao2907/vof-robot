@@ -455,6 +455,26 @@ def buscar(directorio, descripcion):
     return max(encontrados, key=os.path.getmtime)
 
 
+def leer_excel_cualquiera(ruta):
+    """SIPREM a veces entrega un .xls que por dentro es una tabla HTML o texto: se mira el contenido, no el nombre."""
+    with open(ruta, "rb") as f:
+        ini = f.read(8)
+    if ini.startswith(b"PK"):
+        return pd.read_excel(ruta, header=None, skiprows=FILAS_A_SALTAR, dtype=object, engine="openpyxl")
+    if ini.startswith(b"\xd0\xcf\x11\xe0"):
+        return pd.read_excel(ruta, header=None, skiprows=FILAS_A_SALTAR, dtype=object, engine="xlrd")
+    with open(ruta, "rb") as f:
+        txt = f.read().decode("utf-8", "ignore") if True else ""
+    if "<table" in txt.lower():
+        from io import StringIO
+        tablas = pd.read_html(StringIO(txt), header=None)
+        df = max(tablas, key=len).astype(object)
+        df.columns = range(df.shape[1])
+        return df.iloc[FILAS_A_SALTAR:].reset_index(drop=True) if FILAS_A_SALTAR else df
+    print(f"AVISO: {os.path.basename(ruta)} no es Excel; se lee como texto separado por comas/tabs")
+    return pd.read_csv(ruta, header=None, skiprows=FILAS_A_SALTAR, dtype=object, sep=None, engine="python", encoding="latin-1")
+
+
 def cargar(ruta, ncols, nombres, col_orden):
     if ruta.lower().endswith(".csv"):
         df = None
@@ -468,7 +488,7 @@ def cargar(ruta, ncols, nombres, col_orden):
         if df is None:
             sys.exit(f"No pude leer el CSV: {os.path.basename(ruta)}")
     else:
-        df = pd.read_excel(ruta, header=None, skiprows=FILAS_A_SALTAR, dtype=object)
+        df = leer_excel_cualquiera(ruta)
     df = df.reindex(columns=range(ncols))
     # si la primera fila es encabezado (no tiene dígitos en la columna de orden) se descarta
     if len(df) and not re.search(r"\d", norm(df.iloc[0, col_orden])):
@@ -741,15 +761,14 @@ def main():
     con_cobro = {o for o, d in mo.groupby("_orden")["_desc"] if any(x in cobrables for x in d)}
     cambiadas = ordenes_cambiadas(mo)
     revisar_actas_viejas(mo, [o for o in mo["_orden"].unique() if o and o not in excluidas and o in con_cobro])
-    cats = cargar_categorias() if excluidas else {}
-    nic_de = dict(zip(mo["_orden"], mo["_nic"]))
+    # El estrato SIEMPRE sale del acta en PDF (TIPO CLIENTE); ya no se usa el archivo CATEGORIAS
     cat_orden = {}
     for o in mo["_orden"].unique():
         if o:
-            cat_orden[o] = cats.get(nic_de.get(o)) if o in excluidas else categoria_del_acta(o)
+            cat_orden[o] = categoria_del_acta(o)
     sin_acta = sum(cat_orden[o] is None for o in cat_orden if o not in excluidas and o in con_cobro)
     print(f"Categorías: {len(cat_orden) - len(excluidas) - sin_acta} del acta (TIPO CLIENTE), "
-          f"{sin_acta} sin acta (quedan en REVISAR), {len(excluidas)} de CATEGORIAS "
+          f"{sin_acta} sin acta (quedan en REVISAR), {len(excluidas)} sin cobro que no se validan "
           f"({' / '.join(NO_DESCARGAR_ACTA)})")
     mo["_cat"] = mo["_orden"].map(cat_orden)  # None si no se encontró
     mo["_sinacta"] = mo["_orden"].map(lambda o: o not in excluidas and o in con_cobro and cat_orden.get(o) is None)

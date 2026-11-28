@@ -18,6 +18,8 @@ except SystemExit as e:
     if e.code not in (None, 0):
         error = e
 except Exception as e:
+    import traceback
+    traceback.print_exc()
     error = e
 finally:
     print("\n=== Subiendo a Drive lo nuevo ===")

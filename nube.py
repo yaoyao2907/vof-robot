@@ -59,7 +59,6 @@ def preparar():
     """Lo que el proceso lee de corridas anteriores."""
     print("Bajando de Drive (VOF CAMP) lo necesario...")
     os.makedirs(BASE, exist_ok=True)
-    bajar_patron("", "CATEGORIAS*.xls*")
     bajar_patron("RESULTADO", "resultado*.xlsx", solo_el_ultimo=True)
     bajar_patron("RESULTADO", "acumulado_resultados.xlsx")
     bajar_patron("CAMBIOS REALIZADOS", "cambios_realizados.xlsx")

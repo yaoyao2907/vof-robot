@@ -5,3 +5,5 @@ playwright
 pypdf
 pymupdf
 requests
+xlrd
+lxml
