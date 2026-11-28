@@ -3275,7 +3275,10 @@ if __name__ == "__main__":
     if "--sin-actas" not in sys.argv:
         # las actas van ANTES de verificar: de ahí sale la categoría/estrato (TIPO CLIENTE)
         print("\n=== 2. Descargando las actas (de ahí sale el estrato) ===")
-        descargar_actas(ordenes_del_reporte())
+        _ords = ordenes_del_reporte()
+        if globals().get("ANTES_DE_ACTAS"):       # en la nube: trae de Drive las actas que ya estaban
+            globals()["ANTES_DE_ACTAS"](_ords)
+        descargar_actas(_ords)
     print("\n=== 3. Verificando mano de obra y materiales (estrato tomado del acta) ===")
     ejecutar_con_animacion(main)
     print("\n=== 3b. Pasando al RESULTADO lo que dice cada acta (irregularidad, pruebas, validaciones) ===")

@@ -4,3 +4,4 @@ openpyxl
 playwright
 pypdf
 pymupdf
+requests
