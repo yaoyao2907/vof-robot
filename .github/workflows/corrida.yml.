@@ -1,0 +1,41 @@
+name: Corrida completa
+on:
+  workflow_dispatch:
+    inputs:
+      corregir_cobros:
+        description: "¿Corregir cobros en SIPREM? (no = modo prueba)"
+        type: choice
+        options: ["no", "si"]
+        default: "no"
+concurrency: corrida          # nunca dos corridas al tiempo
+jobs:
+  corrida:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Correr
+        env:
+          TZ: America/Bogota
+          SIPREM_USUARIO: ${{ secrets.SIPREM_USUARIO }}
+          SIPREM_CLAVE: ${{ secrets.SIPREM_CLAVE }}
+          SIPREM_EMPRESA: ${{ secrets.SIPREM_EMPRESA }}
+          PANEL_USUARIO: ${{ secrets.PANEL_USUARIO }}
+          PANEL_CLAVE: ${{ secrets.PANEL_CLAVE }}
+          PUENTE_URL: ${{ secrets.PUENTE_URL }}
+          PUENTE_ADMIN: ${{ secrets.PUENTE_ADMIN }}
+          SIN_CAMBIOS: ${{ github.event.inputs.corregir_cobros == 'si' && '0' || '1' }}
+          PYTHONUNBUFFERED: "1"
+        run: python correr_nube.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: errores
+          path: vof/ERRORES/
+          if-no-files-found: ignore
