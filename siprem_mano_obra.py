@@ -2156,9 +2156,23 @@ def descargar_siprem():
             fechas.nth(0).fill(DESDE.strftime("%Y-%m-%d"))
             fechas.nth(1).fill(HASTA.strftime("%Y-%m-%d"))
 
-            with page.expect_download(timeout=180_000) as dl_info:
-                page.click('button:has-text("Descargar"), input[value="Descargar"], a:has-text("Descargar")')
-            download = dl_info.value
+            # la descarga puede llegar en esta pestaña o en una que SIPREM abra aparte
+            llegadas = []
+            page.on("download", llegadas.append)
+            context.on("page", lambda pg: pg.on("download", llegadas.append))
+            page.click('button:has-text("Descargar"), input[value="Descargar"], a:has-text("Descargar")')
+            limite = time.time() + 90                   # 1 minuto y medio; si no llega, se deja la captura
+            while not llegadas and time.time() < limite:
+                page.wait_for_timeout(1000)
+            if not llegadas:
+                try:
+                    os.makedirs(os.path.join(DIR_BASE, "ERRORES"), exist_ok=True)
+                    for i, pg in enumerate(context.pages):
+                        pg.screenshot(path=os.path.join(DIR_BASE, "ERRORES", f"descarga_{titulo.replace(' ', '_')}_{i}.png"), full_page=True)
+                except Exception:
+                    pass
+                raise RuntimeError(f"SIPREM no entregó el archivo de {titulo} en 90 segundos (captura en ERRORES)")
+            download = llegadas[0]
             nombre = download.suggested_filename or f"{titulo}_{DESDE}_{HASTA}.xlsx"
             destino = carpeta / nombre
             download.save_as(str(destino))
