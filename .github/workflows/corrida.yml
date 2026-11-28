@@ -18,6 +18,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - name: Traer las actas guardadas de corridas anteriores
+        uses: actions/cache/restore@v4
+        with:
+          path: vof/ORDENES
+          key: actas-${{ github.run_id }}
+          restore-keys: actas-
       - run: pip install -r requirements.txt
       - run: python -m playwright install --with-deps chromium
       - name: Correr
@@ -33,6 +39,12 @@ jobs:
           SIN_CAMBIOS: ${{ github.event.inputs.corregir_cobros == 'si' && '0' || '1' }}
           PYTHONUNBUFFERED: "1"
         run: python correr_nube.py
+      - name: Guardar las actas para la próxima corrida
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: vof/ORDENES
+          key: actas-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
