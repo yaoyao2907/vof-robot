@@ -606,6 +606,16 @@ def _lib_guardar(reg):
                 for r in range(2, ws.max_row + 1):
                     v = ws.cell(row=r, column=i)
                     v.font = Font(bold=True, color="1D7A46" if v.value == "DIGITADA" else "C0392B")
+            if c == "Digitada por (técnico)":            # verde = la volvió a digitar el mismo técnico; naranja = otro
+                ct = LIB_COLS.index("Técnico") + 1
+                for r in range(2, ws.max_row + 1):
+                    v = ws.cell(row=r, column=i)
+                    if v.value:
+                        a_ = set(re.sub(r"[^A-Z ]", "", norm(ws.cell(row=r, column=ct).value)).split())
+                        b_ = set(re.sub(r"[^A-Z ]", "", norm(v.value)).split())
+                        if a_:
+                            mismo = bool(b_) and len(a_ & b_) >= min(2, len(a_), len(b_))
+                            v.font = Font(bold=True, color="1D7A46" if mismo else "D97706")
         tmp = acu + ".tmp.xlsx"
         wb.save(tmp)
         os.replace(tmp, acu)
@@ -3455,6 +3465,22 @@ def verificar_liberadas_siprem():
     técnico. Si el acta es de después de que se liberó, la volvieron a digitar: queda DIGITADA con técnico, fecha y
     hora. Al final todo queda en la hoja "Liberadas" del acumulado."""
     reg = _LIB_REG["reg"] if _LIB_REG["reg"] is not None else _lib_leer()
+    # 1) si en el acumulado la orden está viva (su última fila no es LIBERADA), ya la digitaron otra vez
+    try:
+        acu = pd.read_excel(os.path.join(DIR_RESULTADO, "acumulado_resultados.xlsx"), sheet_name="Acciones", dtype=str).fillna("")
+        vivas = acu[acu.get("Resultado", "") != "LIBERADA"].drop_duplicates("Orden", keep="first").set_index("Orden")
+        muertas = set(acu.loc[acu.get("Resultado", "") == "LIBERADA", "Orden"])
+        for i in reg.index:
+            o = str(reg.at[i, "Orden"])
+            if reg.at[i, "Estado"] != "DIGITADA" and o in vivas.index and o not in muertas:
+                v = vivas.loc[o]
+                reg.at[i, "Estado"] = "DIGITADA"
+                reg.at[i, "Digitada el"] = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
+                reg.at[i, "Digitada por (técnico)"] = str(v.get("Técnico", ""))
+                reg.at[i, "Fecha nueva en SIPREM"] = (str(v.get("Fecha", "")) + " " + str(v.get("Hora", ""))[:5]).strip()
+    except Exception:
+        pass
+    # 2) las que siguen sin digitar se buscan en SIPREM abriendo su acta
     pend = [i for i in reg.index if reg.at[i, "Estado"] != "DIGITADA"]
     if not pend:
         _lib_guardar(reg)
