@@ -567,18 +567,62 @@ def agregar_liberadas(out_ac):
     return pd.concat([out_ac, lib], ignore_index=True)
 
 
+_LIB_REG = {"reg": None}
+LIB_COLS = ["Orden", "NIC", "Técnico", "Fecha visita", "Veces liberada", "Estado", "Liberada el", "Digitada el",
+            "Digitada por (técnico)", "Fecha nueva en SIPREM"]
+
+
+def _lib_leer():
+    """El seguimiento de liberadas vive en la hoja "Liberadas" del acumulado (si no, en el archivo viejo aparte)."""
+    for ruta, hoja in ((os.path.join(DIR_RESULTADO, "acumulado_resultados.xlsx"), "Liberadas"),
+                       (os.path.join(DIR_RESULTADO, "liberadas_seguimiento.xlsx"), 0)):
+        if os.path.exists(ruta):
+            try:
+                return pd.read_excel(ruta, sheet_name=hoja, dtype=str).fillna("").reindex(columns=LIB_COLS).fillna("")
+            except Exception:
+                pass
+    return pd.DataFrame(columns=LIB_COLS)
+
+
+def _lib_guardar(reg):
+    """Guarda el seguimiento en la hoja "Liberadas" del acumulado (sin tocar la hoja Acciones)."""
+    from openpyxl import load_workbook
+    acu = os.path.join(DIR_RESULTADO, "acumulado_resultados.xlsx")
+    try:
+        if not os.path.exists(acu):
+            reg.to_excel(os.path.join(DIR_RESULTADO, "liberadas_seguimiento.xlsx"), index=False)
+            return
+        wb = load_workbook(acu)
+        if "Liberadas" in wb.sheetnames:
+            del wb["Liberadas"]
+        ws = wb.create_sheet("Liberadas")
+        ws.append(LIB_COLS)
+        for fila in reg[LIB_COLS].astype(str).values.tolist():
+            ws.append(fila)
+        for i, c in enumerate(LIB_COLS, start=1):
+            ws.cell(row=1, column=i).font = Font(bold=True)
+            ws.column_dimensions[get_column_letter(i)].width = 22
+            if c == "Estado":
+                for r in range(2, ws.max_row + 1):
+                    v = ws.cell(row=r, column=i)
+                    v.font = Font(bold=True, color="1D7A46" if v.value == "DIGITADA" else "C0392B")
+        tmp = acu + ".tmp.xlsx"
+        wb.save(tmp)
+        os.replace(tmp, acu)
+        viejo = os.path.join(DIR_RESULTADO, "liberadas_seguimiento.xlsx")
+        if os.path.exists(viejo):
+            os.remove(viejo)
+    except PermissionError:
+        print("AVISO: el acumulado está abierto en Excel; el seguimiento de liberadas se guarda en la próxima corrida.")
+    except Exception as e:
+        print(f"AVISO: no pude guardar el seguimiento de liberadas ({str(e)[:80]}).")
+
+
 def seguimiento_liberadas(out_ac):
     """Lleva RESULTADO/liberadas_seguimiento.xlsx: cada orden liberada, cuántas veces la han liberado y si ya la
     volvieron a digitar (vuelve a salir en el reporte de SIPREM). Solo se buscan las que siguen SIN digitar;
     si una ya digitada vuelve a quedar liberada, se le suma una vez más."""
-    ruta = os.path.join(DIR_RESULTADO, "liberadas_seguimiento.xlsx")
-    cols = ["Orden", "NIC", "Técnico", "Fecha visita", "Veces liberada", "Estado", "Liberada el", "Digitada el",
-            "Digitada por (técnico)", "Fecha nueva en SIPREM"]
-    try:
-        reg = pd.read_excel(ruta, dtype=str).fillna("") if os.path.exists(ruta) else pd.DataFrame(columns=cols)
-    except Exception:
-        reg = pd.DataFrame(columns=cols)
-    reg = reg.reindex(columns=cols).fillna("")
+    reg = _lib_leer()
     hoy = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
     res = out_ac.get("Resultado", pd.Series([""] * len(out_ac))).astype(str)
     presentes = set(out_ac.loc[res != "LIBERADA", "Orden"].astype(str))
@@ -592,6 +636,23 @@ def seguimiento_liberadas(out_ac):
             lib = pd.concat([a_.reindex(columns=lib.columns).fillna(""), lib], ignore_index=True).drop_duplicates("Orden", keep="last")
         except Exception:
             pass
+    # y también las que la página marcó como liberadas (vof_pagina_datos.json de VOF CAMP)
+    try:
+        import json as _json
+        dat = _json.load(open(os.path.join(DIR_BASE, "vof_pagina_datos.json"), encoding="utf-8"))
+        ya = set(reg["Orden"].astype(str)) | set(lib["Orden"].astype(str))
+        extra = []
+        for k_, v_ in dat.items():
+            if not k_.startswith("vchk/") or not isinstance(v_, dict):
+                continue
+            l_ = v_.get("lib") or (v_.get("libs") or [None])[-1]
+            o_ = k_[5:]
+            if l_ and o_ not in ya:
+                t_ = datetime.datetime.fromtimestamp((l_.get("t") or 0) / 1000).strftime("%d/%m/%Y %H:%M") if l_.get("t") else ""
+                reg.loc[len(reg)] = [o_, str(l_.get("nic", "")), "", str(l_.get("fecha", "")),
+                                     str(max(1, len(v_.get("libs") or []))), "NO DIGITADA", t_, "", "", ""]
+    except Exception:
+        pass
     nuevos = out_ac[res != "LIBERADA"].drop_duplicates("Orden", keep="last").set_index(out_ac[res != "LIBERADA"].drop_duplicates("Orden", keep="last")["Orden"].astype(str))
     idx = {o: i for i, o in enumerate(reg["Orden"].astype(str))}
     nuevas = otra_vez = digitadas = 0
@@ -616,12 +677,9 @@ def seguimiento_liberadas(out_ac):
             reg.at[i, "Digitada por (técnico)"] = str(n_.get("Técnico", ""))
             reg.at[i, "Fecha nueva en SIPREM"] = (str(n_.get("Fecha", "")) + " " + str(n_.get("Hora", ""))).strip()
             digitadas += 1
-    try:
-        reg.to_excel(ruta, index=False)
-        print(f"Seguimiento de liberadas: {len(reg)} en total, {nuevas} nuevas, {otra_vez} liberadas otra vez, "
-              f"{digitadas} ya digitadas en esta corrida, {(reg['Estado'] != 'DIGITADA').sum()} sin digitar.")
-    except Exception as e:
-        print(f"No se pudo guardar el seguimiento de liberadas: {e}")
+    _LIB_REG["reg"] = reg
+    print(f"Seguimiento de liberadas: {len(reg)} en total, {nuevas} nuevas, {otra_vez} liberadas otra vez, "
+          f"{digitadas} ya digitadas en esta corrida, {(reg['Estado'] != 'DIGITADA').sum()} sin digitar.")
 
 
 def tiene_mo_cobro(descripciones):
@@ -3392,6 +3450,60 @@ def verificar_videos():
 ACUMULADO_ARCHIVO = "acumulado_resultados.xlsx"   # en RESULTADO; no empieza por "resultado" a propósito
 
 
+def verificar_liberadas_siprem():
+    """Para cada orden liberada que siga SIN digitar, abre su acta en SIPREM (sin guardarla) y mira la fecha y el
+    técnico. Si el acta es de después de que se liberó, la volvieron a digitar: queda DIGITADA con técnico, fecha y
+    hora. Al final todo queda en la hoja "Liberadas" del acumulado."""
+    reg = _LIB_REG["reg"] if _LIB_REG["reg"] is not None else _lib_leer()
+    pend = [i for i in reg.index if reg.at[i, "Estado"] != "DIGITADA"]
+    if not pend:
+        _lib_guardar(reg)
+        return
+    print(f"Liberadas sin digitar por revisar en SIPREM: {len(pend)}")
+    def fecha(v):
+        m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?", str(v))
+        return datetime.datetime(int(m[3]), int(m[2]), int(m[1]), int(m[4] or 0), int(m[5] or 0), int(m[6] or 0)) if m else None
+    try:
+        from playwright.sync_api import sync_playwright
+        pypdf = _pypdf()
+        import io
+        hechas = 0
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=EN_NUBE)
+            context = browser.new_context(storage_state=_SESION["estado"]) if _SESION["estado"] else browser.new_context()
+            page = context.new_page()
+            siprem_entrar(page)
+            for i in pend:
+                o = str(reg.at[i, "Orden"])
+                try:
+                    r = context.request.get(URL_ACTA + o, timeout=180_000)
+                    pdf = r.body() if r.ok else b""
+                    if pdf[:5] != b"%PDF-":
+                        siprem_entrar(page)
+                        r = context.request.get(URL_ACTA + o, timeout=180_000)
+                        pdf = r.body() if r.ok else b""
+                    if pdf[:5] != b"%PDF-":
+                        continue
+                    txt = "".join((pg.extract_text() or "") for pg in pypdf.PdfReader(io.BytesIO(pdf)).pages[:2])
+                    mf = re.search(r"FECHA:\s*(\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?)", txt)
+                    mt = re.search(r"TECNICO:\s*([^;\n]+)", txt)
+                    f_acta, f_lib = fecha(mf.group(1)) if mf else None, fecha(reg.at[i, "Liberada el"])
+                    if f_acta and f_lib and f_acta > f_lib:
+                        reg.at[i, "Estado"] = "DIGITADA"
+                        reg.at[i, "Digitada el"] = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
+                        reg.at[i, "Digitada por (técnico)"] = mt.group(1).strip() if mt else ""
+                        reg.at[i, "Fecha nueva en SIPREM"] = f_acta.strftime("%d/%m/%Y %H:%M")
+                        hechas += 1
+                        print(f"  {o}: DIGITADA otra vez por {reg.at[i, 'Digitada por (técnico)']} el {reg.at[i, 'Fecha nueva en SIPREM']}")
+                except Exception as e:
+                    print(f"  {o}: no se pudo revisar ({str(e)[:80]})")
+            browser.close()
+        print(f"Liberadas revisadas en SIPREM: {len(pend)}, digitadas otra vez: {hechas}, siguen sin digitar: {len(pend) - hechas}")
+    except Exception as e:
+        print(f"AVISO: no se pudieron revisar las liberadas en SIPREM ({str(e)[:100]}).")
+    _lib_guardar(reg)
+
+
 def acumular_resultado():
     """Pasa la hoja Acciones del último resultado al Excel acumulado (RESULTADO\\acumulado_resultados.xlsx):
     agrega las órdenes nuevas, actualiza las que ya estaban (llave Orden + NIC) y nunca borra ninguna."""
@@ -3584,6 +3696,9 @@ if __name__ == "__main__":
             ejecutar_con_animacion(main)
             exportar_acta_al_resultado()
     acumular_resultado()                          # el acumulado nunca borra: agrega y actualiza
+    if "--sin-actas" not in sys.argv:
+        print("\n=== 3d. Liberadas: ¿ya las volvieron a digitar? (se abre su acta en SIPREM) ===")
+        verificar_liberadas_siprem()
     if "--sin-cambios" not in sys.argv:
         print("\n=== 4. Corrigiendo en SIPREM el cobro de las manos de obra mal cobradas ===")
         cambios = todos_los_cambios()             # lee el resultado recién generado (+ anomalías del acta)
