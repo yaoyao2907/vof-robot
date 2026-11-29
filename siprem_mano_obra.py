@@ -572,7 +572,8 @@ def seguimiento_liberadas(out_ac):
     volvieron a digitar (vuelve a salir en el reporte de SIPREM). Solo se buscan las que siguen SIN digitar;
     si una ya digitada vuelve a quedar liberada, se le suma una vez más."""
     ruta = os.path.join(DIR_RESULTADO, "liberadas_seguimiento.xlsx")
-    cols = ["Orden", "NIC", "Técnico", "Fecha visita", "Veces liberada", "Estado", "Liberada el", "Digitada el"]
+    cols = ["Orden", "NIC", "Técnico", "Fecha visita", "Veces liberada", "Estado", "Liberada el", "Digitada el",
+            "Digitada por (técnico)", "Fecha nueva en SIPREM"]
     try:
         reg = pd.read_excel(ruta, dtype=str).fillna("") if os.path.exists(ruta) else pd.DataFrame(columns=cols)
     except Exception:
@@ -582,6 +583,16 @@ def seguimiento_liberadas(out_ac):
     res = out_ac.get("Resultado", pd.Series([""] * len(out_ac))).astype(str)
     presentes = set(out_ac.loc[res != "LIBERADA", "Orden"].astype(str))
     lib = out_ac[res == "LIBERADA"]
+    # la primera vez se arranca con todas las LIBERADAS que ya están en el acumulado
+    acu = os.path.join(DIR_RESULTADO, "acumulado_resultados.xlsx")
+    if not len(reg) and os.path.exists(acu):
+        try:
+            a_ = pd.read_excel(acu, sheet_name="Acciones", dtype=str).fillna("")
+            a_ = a_[a_.get("Resultado", "") == "LIBERADA"].drop_duplicates("Orden", keep="last")
+            lib = pd.concat([a_.reindex(columns=lib.columns).fillna(""), lib], ignore_index=True).drop_duplicates("Orden", keep="last")
+        except Exception:
+            pass
+    nuevos = out_ac[res != "LIBERADA"].drop_duplicates("Orden", keep="last").set_index(out_ac[res != "LIBERADA"].drop_duplicates("Orden", keep="last")["Orden"].astype(str))
     idx = {o: i for i, o in enumerate(reg["Orden"].astype(str))}
     nuevas = otra_vez = digitadas = 0
     for _, r in lib.iterrows():
@@ -591,15 +602,19 @@ def seguimiento_liberadas(out_ac):
             if reg.at[i, "Estado"] == "DIGITADA":           # ya la habían digitado y la liberaron otra vez
                 reg.at[i, "Veces liberada"] = str(int(float(reg.at[i, "Veces liberada"] or 1)) + 1)
                 reg.at[i, "Estado"], reg.at[i, "Liberada el"], reg.at[i, "Digitada el"] = "NO DIGITADA", hoy, ""
+                reg.at[i, "Digitada por (técnico)"], reg.at[i, "Fecha nueva en SIPREM"] = "", ""
                 otra_vez += 1
         else:
             reg.loc[len(reg)] = [o, str(r.get("NIC", "")), str(r.get("Técnico", "")), str(r.get("Fecha", "")),
-                                 "1", "NO DIGITADA", hoy, ""]
+                                 "1", "NO DIGITADA", hoy, "", "", ""]
             idx[o] = len(reg) - 1
             nuevas += 1
     for i in reg.index:                                     # solo se buscan las que no están digitadas
         if reg.at[i, "Estado"] != "DIGITADA" and str(reg.at[i, "Orden"]) in presentes:
             reg.at[i, "Estado"], reg.at[i, "Digitada el"] = "DIGITADA", hoy
+            n_ = nuevos.loc[str(reg.at[i, "Orden"])]
+            reg.at[i, "Digitada por (técnico)"] = str(n_.get("Técnico", ""))
+            reg.at[i, "Fecha nueva en SIPREM"] = (str(n_.get("Fecha", "")) + " " + str(n_.get("Hora", ""))).strip()
             digitadas += 1
     try:
         reg.to_excel(ruta, index=False)
