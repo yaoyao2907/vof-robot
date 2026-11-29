@@ -2413,6 +2413,107 @@ def leer_acta(orden):
                 m = re.search(col + r"\s+(SI|NO|NA)\b", texto)
                 if m:
                     res[col] = m.group(1)
+            # Predio (Ocupado / Desocupado) y censo de carga (TOTAL CENSO x KW, o "CENSO: x Kw" en el comentario)
+            m = re.search(r"PREDIO:\s*(Desocupado|Ocupado)", texto, re.I)
+            res["PREDIO"] = m.group(1).upper() if m else ""
+            m = re.search(r"PREDIO:\s*(?:Desocupado|Ocupado)\s*-\s*(Con|Sin)\s+energ", texto, re.I)
+            res["ENERGIA"] = m.group(1).upper() if m else ""
+            kw = [float(x.replace(",", ".")) for x in re.findall(r"TOTAL CENSO\s*([\d.,]+)\s*KW", texto, re.I)]
+            kw += [float(x.replace(",", ".")) for x in re.findall(r"CENSO:\s*([\d.,]+)\s*K", texto, re.I) if re.match(r"^\d+([.,]\d+)?$", x)]
+            res["CENSO KW"] = max(kw) if kw else 0.0
+            ic = texto.find("PREDIO:")
+            coment = texto[ic: texto.find("Lecturas registradas", ic) if texto.find("Lecturas registradas", ic) > 0 else ic + 2500] if ic >= 0 else ""
+            _c = re.sub(r"\s+", "", coment)
+            # censo no hecho pero justificado: "no se puede/pudo realizar censo por/porque/ya que <motivo>"
+            _t = re.sub(r"\s+", " ", coment)
+            _m = re.search(r"(no\s+(se\s+)?(realiz\w*|hizo|hace)\s+(el\s+)?censo|no\s+(se\s+)?(pudo|puede|fue\s+posible|es\s+posible|permit\w*|deja\w*)\s+(realizar|hacer|tomar)?\s*(el\s+)?censo|censo\s*:?\s*no\s+(posible|se\s+pudo|realizad\w*))", _t, re.I)
+            res["CENSO NO HECHO"] = bool(_m)
+            res["CENSO JUSTIFICADO"] = bool(_m and re.search(r"\b(por|porque|ya\s+que|debido|pues|motivo)\b\s*\w{2,}", _t[_m.end():_m.end() + 120], re.I))
+            # Consumo proyectado: los técnicos lo escriben de muchas formas ("consumo proyectado por censo de 211kwh",
+            # "censo proyectado dando 866", "proyectado 445Kw", "182kwh consumo proyectado", con errores como
+            # "proyetado", "proyecto", "protectado"). Debe dar censo (kW) x 720 h x 0.3 (residencial) o x 0.5 (comercial).
+            _t2 = re.sub(r"\s+", " ", coment)
+            _mp = list(re.finditer(r"pro[yjt]?e?c?t(ad[oa]|o\b)|proyet\w*", _t2, re.I))
+            res["PROYECTADO"] = bool(_mp)
+            # Lo que escribió el técnico contradice lo seleccionado (predio ocupado/desocupado, con/sin energía)
+            # el comentario libre del técnico arranca después de "... CT: xxx MT: xxx,"
+            # y también lo que a veces escriben entre "ATENDIÓ: xxx;" y "VM:"
+            _mm = re.search(r"MT:\s*[^,]*,", _t2)
+            _lib = _t2[_mm.end():] if _mm else re.sub(r"^PREDIO:[^;]*;", "", _t2, count=1)
+            _ma = re.search(r"ATENDI[ÓO]:[^;]*;(.*?)VM:", _t2, re.I)
+            if _ma:
+                _lib = _ma.group(1) + " " + _lib
+            contra = []
+            dice_des = re.search(r"desocupad", _lib, re.I)
+            dice_ocu = re.search(r"(?<!des)(?<!de)ocupad", _lib, re.I)
+            if res["PREDIO"] == "OCUPADO" and dice_des and not dice_ocu:
+                contra.append("seleccionó predio OCUPADO y en el comentario dice DESOCUPADO")
+            if res["PREDIO"] == "DESOCUPADO" and dice_ocu and not dice_des:
+                contra.append("seleccionó predio DESOCUPADO y en el comentario dice OCUPADO")
+            dice_sin = re.search(r"sin\s+(servicio\s+de\s+)?energ", _lib, re.I)
+            dice_con = re.search(r"con\s+energ", _lib, re.I)
+            if res["ENERGIA"] == "CON" and dice_sin and not dice_con:
+                contra.append("seleccionó CON energía y en el comentario dice SIN energía")
+            if res["ENERGIA"] == "SIN" and dice_con and not dice_sin:
+                contra.append("seleccionó SIN energía y en el comentario dice CON energía")
+            res["COMENTARIO CONTRADICE"] = "; ".join(contra)
+            # Material retirado: solo importan medidor, caja y acometida. Si retiran alguno, el comentario
+            # tiene que decir su paradero (laboratorio, bodega, custodia, almacén, se deja al usuario...).
+            ret = set()
+            i_r = texto.find("MATERIAL RETIRADO")
+            if i_r >= 0:
+                f_r = texto.find("MATERIAL SERIADO", i_r)
+                seg = re.sub(r"\s+", " ", texto[i_r: f_r if f_r > 0 else i_r + 1500]).upper()
+                for mr in re.finditer(r"\d+ \d{5,7} (.+?) -?\d+(?:[.,]\d+)? (SI|NO)\b", seg):
+                    desc = mr.group(1)
+                    if re.search(r"\bT[1-4]\b|CICL[OÓ]N", desc):
+                        ret.add("medidor")
+                    elif desc.startswith("CAJA"):
+                        ret.add("caja")
+                    elif re.search(r"ACOMETIDA|CABLE|ALAMBRE|\b\d\s?X\s?\d+(\s?\+\s?\d+)?\b", desc):
+                        ret.add("acometida")
+            res["RETIRADO"] = ", ".join(sorted(ret))
+            res["_COMENTARIO_LIBRE"] = _lib
+            # sin medidor registrado al llegar: "VM: MEDIDOR # LECTURA: ..." sin número de medidor
+            res["SIN MEDIDOR INICIAL"] = bool(re.search(r"MEDIDOR\s*#\s*(LECTURA|,|$)", _t2, re.I))
+            res["RETIRADO SIN PARADERO"] = bool(ret) and not re.search(
+                r"laborat|bodega|custodia|almac[eé]n|bolsa|\bBM[GP]\d|enviad|se\s+(lo\s+)?lleva|se\s+traslad|"
+                r"(se\s+deja|queda|entrega)\w*\s+(en\s+)?(poder|custodia|manos)\s+del?\s+(usuario|cliente)",
+                _lib, re.I)
+            res["PROYECTADO KWH"] = ""
+            res["PROYECTADO CUADRA"] = False
+            res["PROYECTADO MAL ESCRITO"] = False
+            if _mp:
+                esperado = res["CENSO KW"] * 216
+                nums = []
+                for m_ in _mp:
+                    ventana = _t2[max(0, m_.start() - 45): m_.end() + 110]
+                    nums += [float(x.replace(" ", "").replace(",", ".")) for x in re.findall(r"(\d+(?:\s?[.,]\d+)?)", ventana)]
+                nums = [n for n in nums if n > 0]
+                if nums:
+                    # residencial: kW x 720 x 0.3 (= x216); comercial: kW x 720 x 0.5 (= x360). Se acepta entre x160 y x450.
+                    kw_ = res["CENSO KW"]
+                    buenos = [n for n in nums if kw_ and 160 * kw_ <= n <= 450 * kw_]
+                    mejor = buenos[0] if buenos else (min(nums, key=lambda n: abs(n - esperado)) if esperado else max(nums))
+                    res["PROYECTADO KWH"] = mejor
+                    res["PROYECTADO CUADRA"] = bool(buenos)
+                    # ¿Está bien escrito? Debe llevar la unidad kWh pegada al número, sin "mil", y una cifra lógica (10 a 20.000).
+                    unidad, con_mil = "", False
+                    for m_ in _mp:
+                        ventana = _t2[max(0, m_.start() - 45): m_.end() + 110]
+                        for mn in re.finditer(r"(\d+(?:\s?[.,]\d+)?)\s*(mil\b)?\s*(k\s?w\s?h|kw\s?[/-]\s?h|kilovatios?\s+hora|kw|w)?", ventana, re.I):
+                            try:
+                                v_ = float(mn.group(1).replace(" ", "").replace(",", "."))
+                            except ValueError:
+                                continue
+                            if v_ == mejor:
+                                unidad = re.sub(r"\s", "", (mn.group(3) or "")).lower()
+                                con_mil = bool(mn.group(2))
+                                break
+                        if unidad or con_mil:
+                            break
+                    res["PROYECTADO MAL ESCRITO"] = (con_mil or not re.match(r"kwh|kw[/-]h|kilovatio", unidad)
+                                                    or not 10 <= mejor <= 20000)
             m = re.search(r"Acta No\.?\s*(\d+)", texto)
             res["ACTA NO"] = m.group(1) if m else ""
             m = re.search(r"FECHA:\s*(\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?)", texto)
@@ -2695,7 +2796,9 @@ def exportar_acta_al_resultado():
         cel.font = Font(bold=True)
         ancho = 45 if k < 3 else 70 if nombre == "NOVEDAD IRREGULARIDAD" else 16
         ws.column_dimensions[get_column_letter(c0 + k)].width = ancho
-    leidas = sin = con_nov = canasta = n_pare = 0
+    leidas = sin = con_nov = canasta = n_pare = n_censo = n_proy = 0
+    c_proc = next((corre(enc.index(x) + 1) for x in ("Tipo Proceso", "Proceso") if x in enc), None)
+    c_mo = corre(enc.index("Mano de obra") + 1) if "Mano de obra" in enc else None
     for fila in range(2, ws.max_row + 1):
         orden = clave(ws.cell(row=fila, column=c_orden).value)
         if not orden.isdigit():
@@ -2733,6 +2836,54 @@ def exportar_acta_al_resultado():
         con_nov += bool(nov)
         pare = aplica_pare(datos, ws.cell(row=fila, column=c_cat).value if c_cat else "")
         n_pare += pare in ("SÍ", "VALIDAR")
+        # Censo: campaña con predio ocupado lo lleva siempre; PQR solo si el acta trae irregularidad
+        censo = proy = ""
+        if datos and datos.get("PREDIO") == "OCUPADO":
+            proc = norm(ws.cell(row=fila, column=c_proc).value) if c_proc else ""
+            es_camp = any(t.strip() in CAMPANA_TO for t in tipo.split(",")) or "CAMPA" in proc
+            con_irr = datos.get("IRREGULARIDAD", "") not in ("", "SIN ANOMALÍA")
+            if es_camp or con_irr:
+                censo = "OK" if datos.get("CENSO KW", 0) > 0 else "VALIDAR" if datos.get("CENSO NO HECHO") else "FALTA"
+                if es_camp:                      # el consumo proyectado solo se exige en campaña
+                    proy = ("MAL" if datos.get("PROYECTADO MAL ESCRITO") else "OK" if datos.get("PROYECTADO CUADRA") else "VALIDAR") if datos.get("PROYECTADO") else "FALTA"
+        n_censo += censo == "FALTA"
+        n_proy += proy == "FALTA"
+        if censo == "FALTA":
+            nov.append("Falta censo")
+        elif censo == "VALIDAR":
+            nov.append("Censo validar")
+        if proy == "FALTA":
+            nov.append("Falta consumo proyectado")
+        elif proy == "VALIDAR":
+            nov.append("Proyectado validar")
+        elif proy == "MAL":
+            nov.append("Proyectado mal escrito")
+        # Si instalan medidor o caja, lo viejo debe salir en MATERIAL RETIRADO. No se exige si el predio
+        # estaba directo / sin medidor, si el cliente no dejó tocar el medidor, o si la única anomalía es
+        # límite de propiedad (normalización en poste).
+        if datos:
+            mo = norm(ws.cell(row=fila, column=c_mo).value) if c_mo else ""
+            inst_med = bool(re.search(r"INST\.?\s*(COMPLETA|MEDIDOR|ACTDA Y MEDIDOR|CAJA Y MEDIDOR)", mo))
+            inst_caja = bool(re.search(r"INST\.?\s*(COMPLETA|CAJA|ACTDA Y CAJA)", mo))
+            # "Requiere rev. de laboratorio" = SI: cambiaron el medidor y se lo llevan, así que debe salir retirado.
+            # Medidor no registrado en SGC (anomalía 13) sin laboratorio: solo actualizan el que ya estaba.
+            lab_si = norm(datos.get("REQUIERE REV. DE LABORATORIO", "")).startswith("SI")
+            if lab_si:
+                inst_med = True
+            elif 13 in datos.get("anomalias", set()):
+                inst_med = False
+            ret_ = datos.get("RETIRADO", "")
+            falta_ret = [x for x, inst in (("medidor", inst_med), ("caja", inst_caja)) if inst and x not in ret_]
+            solo_limite = datos.get("anomalias") == {16}
+            exento = re.search(r"retirad\w*\s+por\s+(particular|tercero)|hurtad|robad|directo|sin\s+medidor|no\s+(permite|deja|dej[oó]|autoriza)|no\s+(hab[ií]a|ten[ií]a|exist[ií]a)\s+(medidor|caja)",
+                               datos.get("_COMENTARIO_LIBRE", ""), re.I)
+            sin_med = datos.get("SIN MEDIDOR INICIAL") or "TO280" in tipo.upper()
+            if falta_ret and not solo_limite and not exento and not sin_med:
+                nov.append("No agrega material retirado: " + ", ".join(falta_ret))
+        if datos and datos.get("RETIRADO SIN PARADERO"):
+            nov.append("No coloca comentario de material retirado: " + datos["RETIRADO"])
+        if datos and datos.get("COMENTARIO CONTRADICE"):
+            nov.append("Se contradice en estado del predio: " + datos["COMENTARIO CONTRADICE"])
         valores += [pare, necesita_video(datos), "", apoyo, SEP.join(nov)]
         for k, v in enumerate(valores):
             cel = ws.cell(row=fila, column=c0 + k, value=v)
@@ -2764,7 +2915,7 @@ def exportar_acta_al_resultado():
         wb.save(ruta)
         print(f"Datos del acta agregados a {os.path.basename(ruta)} (hoja Acciones): "
               f"{leidas} órdenes con acta, {sin} sin acta, {con_nov} con NOVEDAD IRREGULARIDAD, "
-              f"{canasta} de campaña con apoyo carro canasta, {n_pare} con APLICA PARE en SÍ o VALIDAR.")
+              f"{canasta} de campaña con apoyo carro canasta, {n_pare} con APLICA PARE en SÍ o VALIDAR, {n_censo} con FALTA CENSO, {n_proy} sin consumo proyectado.")
     except PermissionError:
         print(f"AVISO: no pude guardar {os.path.basename(ruta)}: ciérralo en Excel y vuelve a correr.")
 
