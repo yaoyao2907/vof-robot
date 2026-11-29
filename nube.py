@@ -62,6 +62,7 @@ def preparar():
     os.makedirs(BASE, exist_ok=True)
     bajar_patron("RESULTADO", "resultado*.xlsx", solo_el_ultimo=True)
     bajar_patron("RESULTADO", "acumulado_resultados.xlsx")
+    bajar_patron("RESULTADO", "liberadas_seguimiento.xlsx")
     bajar_patron("CAMBIOS REALIZADOS", "cambios_realizados.xlsx")
     bajar_patron("VIDEOS", "videos_consolidado.xlsx")
     registrar_cache()

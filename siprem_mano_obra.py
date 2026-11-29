@@ -567,6 +567,48 @@ def agregar_liberadas(out_ac):
     return pd.concat([out_ac, lib], ignore_index=True)
 
 
+def seguimiento_liberadas(out_ac):
+    """Lleva RESULTADO/liberadas_seguimiento.xlsx: cada orden liberada, cuántas veces la han liberado y si ya la
+    volvieron a digitar (vuelve a salir en el reporte de SIPREM). Solo se buscan las que siguen SIN digitar;
+    si una ya digitada vuelve a quedar liberada, se le suma una vez más."""
+    ruta = os.path.join(DIR_RESULTADO, "liberadas_seguimiento.xlsx")
+    cols = ["Orden", "NIC", "Técnico", "Fecha visita", "Veces liberada", "Estado", "Liberada el", "Digitada el"]
+    try:
+        reg = pd.read_excel(ruta, dtype=str).fillna("") if os.path.exists(ruta) else pd.DataFrame(columns=cols)
+    except Exception:
+        reg = pd.DataFrame(columns=cols)
+    reg = reg.reindex(columns=cols).fillna("")
+    hoy = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
+    res = out_ac.get("Resultado", pd.Series([""] * len(out_ac))).astype(str)
+    presentes = set(out_ac.loc[res != "LIBERADA", "Orden"].astype(str))
+    lib = out_ac[res == "LIBERADA"]
+    idx = {o: i for i, o in enumerate(reg["Orden"].astype(str))}
+    nuevas = otra_vez = digitadas = 0
+    for _, r in lib.iterrows():
+        o = str(r["Orden"])
+        if o in idx:
+            i = idx[o]
+            if reg.at[i, "Estado"] == "DIGITADA":           # ya la habían digitado y la liberaron otra vez
+                reg.at[i, "Veces liberada"] = str(int(float(reg.at[i, "Veces liberada"] or 1)) + 1)
+                reg.at[i, "Estado"], reg.at[i, "Liberada el"], reg.at[i, "Digitada el"] = "NO DIGITADA", hoy, ""
+                otra_vez += 1
+        else:
+            reg.loc[len(reg)] = [o, str(r.get("NIC", "")), str(r.get("Técnico", "")), str(r.get("Fecha", "")),
+                                 "1", "NO DIGITADA", hoy, ""]
+            idx[o] = len(reg) - 1
+            nuevas += 1
+    for i in reg.index:                                     # solo se buscan las que no están digitadas
+        if reg.at[i, "Estado"] != "DIGITADA" and str(reg.at[i, "Orden"]) in presentes:
+            reg.at[i, "Estado"], reg.at[i, "Digitada el"] = "DIGITADA", hoy
+            digitadas += 1
+    try:
+        reg.to_excel(ruta, index=False)
+        print(f"Seguimiento de liberadas: {len(reg)} en total, {nuevas} nuevas, {otra_vez} liberadas otra vez, "
+              f"{digitadas} ya digitadas en esta corrida, {(reg['Estado'] != 'DIGITADA').sum()} sin digitar.")
+    except Exception as e:
+        print(f"No se pudo guardar el seguimiento de liberadas: {e}")
+
+
 def tiene_mo_cobro(descripciones):
     """True si la orden lleva alguna mano de obra de la lista de cobro (COBRABLES): solo esas llevan acta."""
     return bool({norm(d) for d in descripciones} & {norm(x) for x in COBRABLES})
@@ -998,6 +1040,7 @@ def main():
         })
     out_ac = pd.DataFrame(filas)
     out_ac = agregar_liberadas(out_ac)
+    seguimiento_liberadas(out_ac)
     # ---------------- Resumen ----------------
     def cuenta(serie, v):
         return int((serie == v).sum())
