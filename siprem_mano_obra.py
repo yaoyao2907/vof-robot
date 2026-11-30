@@ -1287,7 +1287,7 @@ def _clave(nombre):
 
 SIPREM_USUARIO = _clave("SIPREM_USUARIO")
 SIPREM_CLAVE = _clave("SIPREM_CLAVE")
-SIPREM_EMPRESA = os.environ.get("SIPREM_EMPRESA") or "4561"
+SIPREM_EMPRESA = os.environ.get("SIPREM_EMPRESA") or "2210"   # código de empresa en SIPREM (cambió de 4561 a 2210)
 # Panel de videos (Reportes de Campo - Grupo S&M)
 PANEL_URL = "https://reportes.gruposym.ing"
 PANEL_USUARIO = _clave("PANEL_USUARIO")
