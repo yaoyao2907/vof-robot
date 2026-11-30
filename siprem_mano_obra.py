@@ -415,6 +415,7 @@ TXT = {
            "daño inexistente o conexión corregida); no se pudo validar el cobro",
     "A03": "'CON ACCESORIOS' pero no hay materiales en la orden",
     "A06": "Instalación completa sin material de acometida",
+    "P01": "Pendiente por normalizar: cobra instalación de medidor sin medidor, y el comentario lo dice",
     "T01": "Material que NO se cobra está en SI (campaña: bolsa, medidor y sellos; PQR: bolsas y sellos)",
     "T02": "Material que se cobra está en NO (en PQR el medidor sí se cobra)",
     "T03": "Material cobrado en CAMPAÑA estrato 1",
@@ -958,7 +959,13 @@ def main():
                     mal = "debía cobrarse y no se cobró"
             # coherencia con materiales
             mats, adec = requisitos(r["_desc"])
+            pend_norm = bool(re.search(r"pendiente\w*\s+(por|de|para|a)\s+(normaliz|instal|cambi)|queda\w*\s+(pendiente|por normaliz)|"
+                                       r"por\s+normalizar|sin\s+normalizar|se\s+normaliza\w*\s+(despu|luego|en otra)|falta\s+(normaliz|instalar)",
+                                       _n(r.get("Observación", "")), re.I))
             for m in sorted(mats):
+                if m == "medidor" and pend_norm and m not in tipos_por_orden.get(r["_orden"], set()):
+                    ale.append(f"P01 Pendiente por normalizar (cobra instalación de medidor sin medidor instalado; el comentario lo dice)")
+                    continue
                 if m not in tipos_por_orden.get(r["_orden"], set()):
                     extra = f" (orden {r['_orden']})"
                     if r["_orden"] not in ordenes_con_material:
@@ -1147,7 +1154,7 @@ def main():
     for v in todo:
         for ln in v.split("\n"):
             conteo[ln[:3]] = conteo.get(ln[:3], 0) + 1
-    orden_cod = ["C01", "C02", "C03", "C04", "C05", "R01", "R02", "A01", "A02", "A03", "A06",
+    orden_cod = ["C01", "C02", "C03", "C04", "C05", "R01", "R02", "P01", "A01", "A02", "A03", "A06",
                  "T01", "T02", "T03", "T04", "T06"]
     for cod in [c for c in orden_cod if c in conteo]:
         resumen.append((f"{cod}  {TXT[cod]}", conteo[cod]))
@@ -2734,13 +2741,14 @@ def validar_acta(d):
     display_malo = "display" in tipos or bool(re.search(
         r"display\W+(?:\w+\W+){0,4}?(dan|despar|desprog|segment|incomplet|apagad|no enciende|no prende|mal|borros"
         r"|ilegible|impide|quemad|partid|roto|no se ve|no muestra|no visualiza)", todo))
-    if display_malo and d.get("DISPLAY") != "NO CONFORME":
+    # si el campo de la prueba viene VACÍO se deja pasar: solo se marcan los que están mal llenados
+    if display_malo and d.get("DISPLAY") and d.get("DISPLAY") != "NO CONFORME":
         nov.append(f"Reporta display malo pero DISPLAY dice {ver('DISPLAY')} (debe ser NO CONFORME)")
     if d.get("DISPLAY") == "NO CONFORME" and not display_malo:
         nov.append("DISPLAY dice NO CONFORME pero no reporta ninguna anomalía de display")
 
     # 7) CONEXIONES con la anomalía 3
-    if 3 in anom and d.get("CONEXIONES") != "NO CONFORME":
+    if 3 in anom and d.get("CONEXIONES") and d.get("CONEXIONES") != "NO CONFORME":
         nov.append(f"Reporta anomalía 3 (conexiones eléctricas alteradas) pero CONEXIONES dice {ver('CONEXIONES')} "
                    "(debe ser NO CONFORME)")
     if d.get("CONEXIONES") == "NO CONFORME" and 3 not in anom:
