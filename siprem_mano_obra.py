@@ -716,12 +716,15 @@ def tipo_material(desc):
         return "bolsa"
     if "SELLO" in d:
         return "sello_transp" if "TRANSPARENTE" in d else "sello"
-    if d.startswith("MEDIDOR") or "MEDIDOR" in d.split(" ")[0:1] or "INTEGRAL" in d or d.startswith("ELECTRONICO"):
+    if d.startswith("MEDIDOR") or "MEDIDOR" in d.split(" ")[0:1] or "INTEGRAL" in d or d.startswith("ELECTRONICO") \
+            or re.search(r"\bT[1-4]\b|CICLON", d):
         return "medidor"
     if d.startswith("CAJA"):
         return "caja"
-    if "ACOMETIDA" in d or "CONCENTRICO" in d:
+    if "ACOMETIDA" in d or "CONCENTRICO" in d or re.search(r"\bCABLE\b|ALAMBRE|\b\d\s?X\s?\d+(\s?\+\s?\d+)?\b", d):
         return "acometida"
+    if re.search(r"ANCLAJE|HEBILLA|CINTA|OJO DE ALUMINIO|PERCHA|GRAPA|CONECTOR", d):
+        return "accesorio_acometida"
     return "otro"
 
 
@@ -961,18 +964,13 @@ def main():
                     if r["_orden"] not in ordenes_con_material:
                         extra += " — la orden no aparece en el archivo de materiales"
                     inc.append(f"R01 Falta {m.upper()} en materiales instalados{extra}")
-            if "NORMALIZACION CON MEDIDOR" in r["_desc"] and r["_orden"] not in ordenes_con_material:
-                inc.append(f"R01 Falta MEDIDOR en materiales instalados (orden {r['_orden']}) "
-                           "— la orden no aparece en el archivo de materiales")
-            for p in sorted(adec):
-                if not comentario_adecuo(r["Observación"], p):
-                    inc.append(f"R02 El comentario (R) no dice que se adecuó la {p.upper()}")
+            # (R02 y la regla de normalización sin archivo de materiales se quitaron por pedido de Yair)
             if "CON ACCESORIOS" in r["_desc"] and \
                     tipos_por_orden.get(r["_orden"], set()) <= {"sello", "sello_transp", "bolsa"}:
                 ale.append(linea("A03"))
             if "COMPLETA SUMINISTRO" in r["_desc"] \
-                    and "acometida" not in tipos_por_orden.get(r["_orden"], set()):
-                ale.append(linea("A06"))
+                    and not ({"acometida", "accesorio_acometida"} & tipos_por_orden.get(r["_orden"], set())):
+                inc.append(f"R01 Falta ACOMETIDA o accesorios de acometida en materiales instalados (orden {r['_orden']})")
         else:
             esp = "—"
             if a["cobro"] == "NO" and r["_real"]:
