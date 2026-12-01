@@ -1272,7 +1272,7 @@ def main():
 # Las claves NO van escritas aquí: en GitHub salen de los secretos del repositorio,
 # y en el PC salen del archivo vof_claves.json que está en la carpeta VOF CAMP.
 def _clave(nombre):
-    v = os.environ.get(nombre)
+    v = os.environ.get(nombre) if EN_NUBE else None   # en el PC manda vof_claves.json
     if v:
         return v
     try:
@@ -1285,9 +1285,12 @@ def _clave(nombre):
     return str(v)
 
 
-SIPREM_USUARIO = _clave("SIPREM_USUARIO")
+# En el PC se entra con el usuario de Yair (1002134580); en la nube, con el de los Secrets de GitHub.
+SIPREM_USUARIO = _clave("SIPREM_USUARIO")   # PC: vof_claves.json | robot: Secrets de GitHub
 SIPREM_CLAVE = _clave("SIPREM_CLAVE")
-SIPREM_EMPRESA = os.environ.get("SIPREM_EMPRESA") or "2210"   # código de empresa en SIPREM (cambió de 4561 a 2210)
+if not EN_NUBE:
+    print("Claves leídas de:", os.path.join(DIR_BASE, "vof_claves.json"), "| clave de", len(SIPREM_CLAVE), "caracteres")
+SIPREM_EMPRESA = (os.environ.get("SIPREM_EMPRESA") if EN_NUBE else None) or "2210"   # código de empresa en SIPREM (cambió de 4561 a 2210)
 # Panel de videos (Reportes de Campo - Grupo S&M)
 PANEL_URL = "https://reportes.gruposym.ing"
 PANEL_USUARIO = _clave("PANEL_USUARIO")
@@ -1302,6 +1305,48 @@ TXT_FUERA = "No se cambia mano de obra ya que se fue de ventana"
 ESPERA_SIPREM = 120                 # segundos que se espera a que SIPREM responda en cada paso
 
 
+SIPREM_TERRITORIO = os.environ.get("SIPREM_TERRITORIO") or "ATLANTICO NORTE"
+SIPREM_ALIADO = os.environ.get("SIPREM_ALIADO") or "SYM LOG MSV"
+SIPREM_ALIADO_COD = os.environ.get("SIPREM_ALIADO_COD") or "284"
+
+
+def elegir_territorio(page):
+    """Desde la versión nueva de SIPREM, después de entrar hay que escoger
+    Territorio/Aliado → ATLANTICO NORTE → SYM LOG MSV | 284."""
+    # lo más seguro: abrir directo el enlace de SYM LOG MSV | 284 (el que da el menú)
+    try:
+        page.goto(URL_LOGIN + "?opcion=Contratas&cod=" + SIPREM_ALIADO_COD)
+        page.wait_for_load_state("networkidle", timeout=20_000)
+        if not page.locator('input[name="username"]').count():
+            print(f"Territorio escogido: {SIPREM_TERRITORIO} → {SIPREM_ALIADO} | {SIPREM_ALIADO_COD}")
+            return
+    except Exception:
+        pass
+    try:
+        menu = page.locator('a:has-text("Territorio"), li:has-text("Territorio/Aliado")').first
+        if not menu.count():
+            return
+        menu.hover()
+        page.wait_for_timeout(400)
+        ter = page.locator(f'a:has-text("{SIPREM_TERRITORIO}"), li:has-text("{SIPREM_TERRITORIO}")').last
+        ter.hover()
+        page.wait_for_timeout(400)
+        ali = page.locator(f'a:has-text("{SIPREM_ALIADO}")').first
+        if not ali.count():
+            ter.click()
+            page.wait_for_timeout(400)
+            ali = page.locator(f'a:has-text("{SIPREM_ALIADO}")').first
+        ali.click()
+        page.wait_for_load_state("networkidle", timeout=20_000)
+        print(f"Territorio escogido: {SIPREM_TERRITORIO} → {SIPREM_ALIADO}")
+    except Exception as e:
+        print(f"AVISO: no pude escoger el territorio ({str(e)[:100]}). Se sigue igual.")
+        try:
+            page.screenshot(path=os.path.join(DIR_BASE, "ERRORES", "territorio.png"), full_page=True)
+        except Exception:
+            pass
+
+
 def siprem_entrar(page):
     """Inicia sesión en SipremSOL (si ya hay sesión abierta en otro lado, la cierra)."""
     print("Entrando a SipremSOL...")
@@ -1309,12 +1354,22 @@ def siprem_entrar(page):
     page.wait_for_load_state("domcontentloaded")
     if not page.locator('input[name="username"]').count():
         print("La sesión sigue abierta.")
+        if "opcion=Inicio" in page.url or page.locator('a:has-text("Territorio")').count():
+            elegir_territorio(page)
         return
 
     def llenar_y_entrar():
         page.fill('input[name="username"]', SIPREM_USUARIO)
         page.fill('input[name="password"]', SIPREM_CLAVE)
-        page.fill('input[name="codempresa"]', SIPREM_EMPRESA)
+        emp = page.locator('input[name="codempresa"]')
+        emp.click(); emp.press("Control+A"); emp.press("Delete")
+        emp.fill(""); emp.type(SIPREM_EMPRESA, delay=60)
+        page.wait_for_timeout(400)
+        if emp.input_value() != SIPREM_EMPRESA:
+            page.evaluate("v=>{const e=document.querySelector('input[name=codempresa]');e.value=v;"
+                          "e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))}",
+                          SIPREM_EMPRESA)
+        print("Empresa puesta:", emp.input_value())
         page.click('button[type="submit"], input[type="submit"], button:has-text("LOGIN")')
         page.wait_for_load_state("networkidle", timeout=20_000)
 
@@ -1329,8 +1384,18 @@ def siprem_entrar(page):
         if page.locator('input[name="username"]').count():
             llenar_y_entrar()
     if page.locator('input[name="username"]').count():
-        sys.exit("ERROR: SIPREM no dejó entrar. Revisa usuario, clave y código de empresa.")
+        try:
+            os.makedirs(os.path.join(DIR_BASE, "ERRORES"), exist_ok=True)
+            page.screenshot(path=os.path.join(DIR_BASE, "ERRORES", "login.png"), full_page=True)
+            msg = page.locator('.alert, .error, .text-danger, .swal2-html-container').all_inner_texts()
+            if msg:
+                print("SIPREM dice:", " | ".join(t.strip() for t in msg if t.strip()))
+        except Exception:
+            pass
+        sys.exit(f"ERROR: SIPREM no dejó entrar con el usuario {SIPREM_USUARIO} y empresa {SIPREM_EMPRESA}. "
+                 "Revisa que la clave en vof_claves.json sea la de ESE usuario. Foto en ERRORES/login.png")
     print(f"Login OK con el usuario {SIPREM_USUARIO}")
+    elegir_territorio(page)
 
 
 _VS_RE = re.compile(r"FECHA:\s*(\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?)")
@@ -1598,10 +1663,11 @@ def corregir_cobros(cambios, probar=False):
         siprem_entrar(page)
 
         # Enlace del menú Centro Técnico > Ventana De Auditorias
-        href = page.locator('a:has-text("Ventana De Auditorias")').first.get_attribute("href")
+        # (en la versión nueva el menú dice "Ventana Auditorias", sin "De")
+        lk = page.locator('a:has-text("Ventana De Auditorias"), a:has-text("Ventana Auditorias"), a[href*="VentanaAuditorias"]')
+        href = lk.first.get_attribute("href") if lk.count() else None
         if not href or href.strip().startswith(("#", "javascript")):
-            browser.close()
-            sys.exit("ERROR: no encontré el enlace 'Ventana De Auditorias' en el menú de SIPREM.")
+            href = "index.php?opcion=VentanaAuditorias&accion=0"
         url_ventana = href if href.startswith("http") else "https://www.sipremsol.co/" + href.lstrip("/")
 
         def visible(sel):
@@ -2294,8 +2360,13 @@ def descargar_siprem():
             print(f"\n{titulo}...")
             if not url:
                 # Toma el enlace del menu Consultas por su texto
-                enlace = page.locator(f'a:has-text("{texto_menu}")').first
-                href = enlace.get_attribute("href")
+                # el nombre del menú cambió en la versión nueva ("Consumo de Materiales", sin "Consulta")
+                enlace = page.locator(f'a:has-text("{texto_menu}"), a:has-text("{texto_menu.replace("Consulta ", "")}")')
+                if not enlace.count():
+                    page.goto(URL_LOGIN + "?opcion=Inicio")
+                    page.wait_for_load_state("domcontentloaded")
+                    enlace = page.locator(f'a:has-text("{texto_menu}"), a:has-text("{texto_menu.replace("Consulta ", "")}")')
+                href = enlace.first.get_attribute("href", timeout=10_000) if enlace.count() else None
                 if not href:
                     raise RuntimeError(f"No se encontro en el menu: {texto_menu}")
                 url = href if href.startswith("http") else "https://www.sipremsol.co/" + href.lstrip("/")
