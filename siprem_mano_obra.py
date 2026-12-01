@@ -3083,6 +3083,12 @@ def exportar_acta_al_resultado():
             sin_med = datos.get("SIN MEDIDOR INICIAL") or "TO280" in tipo.upper()
             if falta_ret and not solo_limite and not exento and not sin_med:
                 nov.append("No agrega material retirado: " + ", ".join(falta_ret))
+        # Si cambian o instalan medidor (menos órdenes TO280) el acta debe reportar alguna irregularidad
+        if datos and "TO280" not in tipo.upper():
+            mo_ = norm(ws.cell(row=fila, column=c_mo).value) if c_mo else ""
+            cambia_med = bool(re.search(r"INST\.?\s*(COMPLETA|MEDIDOR|ACTDA Y MEDIDOR|CAJA Y MEDIDOR)|CAMBIO DE MEDIDOR|INSTALACION(/CAMBIO)? DE MEDIDOR", mo_))
+            if cambia_med and datos.get("IRREGULARIDAD", "") in ("", "SIN ANOMALÍA"):
+                nov.append("Cambia medidor pero no reporta irregularidad")
         if datos and datos.get("RETIRADO SIN PARADERO"):
             nov.append("No coloca comentario de material retirado: " + datos["RETIRADO"])
         if datos and datos.get("COMENTARIO CONTRADICE"):
