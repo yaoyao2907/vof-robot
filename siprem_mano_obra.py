@@ -3783,6 +3783,16 @@ if __name__ == "__main__" and "--desde-resultado" in sys.argv:
     sys.exit(0)
 
 if __name__ == "__main__":
+    import builtins as _b, time as _t
+    _p0, _tp = _b.print, [_t.time(), None]
+    def _print(*a, **k):                          # cronómetro: al empezar cada paso dice cuánto duró el anterior
+        txt = " ".join(str(x) for x in a)
+        if txt.strip().startswith("=== "):
+            if _tp[1]:
+                _p0(f"   ⏱ {_tp[1]} tardó {(_t.time() - _tp[0]) / 60:.1f} min", flush=True)
+            _tp[0], _tp[1] = _t.time(), txt.strip().strip("= ")[:40]
+        _p0(*a, **k)
+    _b.print = _print
     # 1) Descarga de SIPREM   2) Verificación.   Con --sin-descarga solo verifica lo que ya hay.
     if "--sin-descarga" not in sys.argv:
         print("=== 1. Descargando de SIPREM ===")
@@ -3805,7 +3815,7 @@ if __name__ == "__main__":
             ejecutar_con_animacion(main)
             exportar_acta_al_resultado()
     acumular_resultado()                          # el acumulado nunca borra: agrega y actualiza
-    if "--sin-actas" not in sys.argv:
+    if "--sin-actas" not in sys.argv and "--sin-liberadas" not in sys.argv:
         print("\n=== 3d. Liberadas: ¿ya las volvieron a digitar? (se abre su acta en SIPREM) ===")
         verificar_liberadas_siprem()
     if "--sin-cambios" not in sys.argv:
@@ -3821,3 +3831,4 @@ if __name__ == "__main__":
     if "--sin-videos" not in sys.argv:
         print("\n=== 5. Revisando en el panel de Reportes de Campo qué órdenes tienen video ===")
         verificar_videos()
+    print("=== Fin ===")

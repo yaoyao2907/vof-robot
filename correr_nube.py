@@ -6,10 +6,14 @@ import nube
 
 t0 = time.time()
 nube.preparar()
+print(f"   ⏱ preparar (bajar de Drive) tardó {(time.time() - t0) / 60:.1f} min")
 args = ["siprem_mano_obra.py"]
 if os.environ.get("SIN_CAMBIOS", "1") == "1":
     args.append("--sin-cambios")
     print("MODO PRUEBA: no se corrigen cobros en SIPREM.")
+if os.environ.get("MODO", "completa") == "ligera":
+    args += ["--sin-videos", "--sin-liberadas"]
+    print("MODO LIGERO: sin videos ni revisión de liberadas.")
 sys.argv = args
 error = None
 try:
@@ -23,7 +27,9 @@ except Exception as e:
     error = e
 finally:
     print("\n=== Subiendo a Drive lo nuevo ===")
+    t1 = time.time()
     nube.subir_cambios()
+    print(f"   ⏱ subir a Drive tardó {(time.time() - t1) / 60:.1f} min")
     nube.limpiar_resultados_viejos()
     print(f"\nTiempo total: {(time.time() - t0) / 60:.1f} minutos")
 if error:
