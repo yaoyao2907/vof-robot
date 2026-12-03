@@ -3,6 +3,25 @@ Variables: SIN_CAMBIOS=1 no toca los cobros en SIPREM (modo prueba)."""
 import os, runpy, sys, time
 os.environ.setdefault("VOF_DIR", os.path.abspath("vof"))
 import nube
+import re as _re
+
+
+class _Tapar:
+    """El repo es público: en el log no salen números de orden/NIC/medidor ni nombres de técnicos."""
+    NUM = _re.compile(r"\b\d{6,}\b")
+    NOM = _re.compile(r"\b[A-ZÁÉÍÓÚÑ]{2,}(?:\s+[A-ZÁÉÍÓÚÑ]{2,}){2,}\b")
+
+    def __init__(self, s):
+        self.s = s
+
+    def write(self, t):
+        return self.s.write(self.NOM.sub("[nombre]", self.NUM.sub("######", t)))
+
+    def __getattr__(self, k):
+        return getattr(self.s, k)
+
+
+sys.stdout, sys.stderr = _Tapar(sys.stdout), _Tapar(sys.stderr)
 
 t0 = time.time()
 nube.preparar()

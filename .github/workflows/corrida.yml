@@ -1,5 +1,8 @@
 name: Corrida completa
 on:
+  schedule:                    # cada 30 min de 6:00 a.m. a 10:30 p.m. (hora Colombia = UTC-5)
+    - cron: "*/30 11-23 * * *"
+    - cron: "*/30 0-3 * * *"
   workflow_dispatch:
     inputs:
       corregir_cobros:
@@ -7,6 +10,11 @@ on:
         type: choice
         options: ["no", "si"]
         default: "no"
+      modo:
+        description: "completa = todo | ligera = sin videos ni liberadas (más rápida)"
+        type: choice
+        options: ["completa", "ligera"]
+        default: "completa"
 concurrency: corrida          # nunca dos corridas al tiempo
 jobs:
   corrida:
@@ -25,7 +33,16 @@ jobs:
           key: actas-${{ github.run_id }}
           restore-keys: actas-
       - run: pip install -r requirements.txt
-      - run: python -m playwright install --with-deps chromium
+      - name: Traer el navegador guardado
+        id: pw
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ hashFiles('requirements.txt') }}
+      - if: steps.pw.outputs.cache-hit != 'true'
+        run: python -m playwright install --with-deps chromium
+      - if: steps.pw.outputs.cache-hit == 'true'
+        run: python -m playwright install-deps chromium
       - name: Correr
         env:
           TZ: America/Bogota
@@ -36,7 +53,8 @@ jobs:
           PANEL_CLAVE: ${{ secrets.PANEL_CLAVE }}
           PUENTE_URL: ${{ secrets.PUENTE_URL }}
           PUENTE_ADMIN: ${{ secrets.PUENTE_ADMIN }}
-          SIN_CAMBIOS: ${{ github.event.inputs.corregir_cobros == 'si' && '0' || '1' }}
+          SIN_CAMBIOS: ${{ (github.event_name == 'schedule' || github.event.inputs.corregir_cobros == 'si') && '0' || '1' }}
+          MODO: ${{ github.event_name == 'schedule' && 'ligera' || github.event.inputs.modo || 'completa' }}
           PYTHONUNBUFFERED: "1"
         run: python correr_nube.py
       - name: Guardar las actas para la próxima corrida
@@ -45,9 +63,3 @@ jobs:
         with:
           path: vof/ORDENES
           key: actas-${{ github.run_id }}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: errores
-          path: vof/ERRORES/
-          if-no-files-found: ignore
