@@ -959,6 +959,10 @@ def main():
                     mal = "debía cobrarse y no se cobró"
             # coherencia con materiales
             mats, adec = requisitos(r["_desc"])
+            # TO154: la mano de obra de instalación se escoge porque el tipo de orden no trae otra;
+            # no se exige material (pedido de Yair)
+            if "TO154" in norm(r.get("Tipo Orden", "")):
+                mats = set()
             pend_norm = bool(re.search(r"pendiente\w*\s+(por|de|para|a)\s+(normaliz|instal|cambi)|queda\w*\s+(pendiente|por normaliz)|"
                                        r"por\s+normalizar|sin\s+normalizar|se\s+normaliza\w*\s+(despu|luego|en otra)|falta\s+(normaliz|instalar)",
                                        _n(r.get("Observación", "")), re.I))
@@ -972,7 +976,9 @@ def main():
                         extra += " — la orden no aparece en el archivo de materiales"
                     inc.append(f"R01 Falta {m.upper()} en materiales instalados{extra}")
             # (R02 y la regla de normalización sin archivo de materiales se quitaron por pedido de Yair)
-            if "CON ACCESORIOS" in r["_desc"] and \
+            if "TO154" in norm(r.get("Tipo Orden", "")):
+                pass
+            elif "CON ACCESORIOS" in r["_desc"] and \
                     tipos_por_orden.get(r["_orden"], set()) <= {"sello", "sello_transp", "bolsa"}:
                 ale.append(linea("A03"))
             if "COMPLETA SUMINISTRO" in r["_desc"] \
@@ -2543,6 +2549,8 @@ def cambios_material_desde_resultado():
 
 # ===================== ANOMALÍAS DEL ACTA (PDF en ORDENES) =====================
 # Anomalías sin costo: si la orden SOLO trae estas, no se cobra (campaña). Con otra que sí cobra, se cobra.
+# OTROS: se lee la sub-anomalía. Las de esta lista SÍ cobran (anomalía 17); las demás de OTROS quedan como 16 (sin costo).
+OTROS_CON_COBRO = [r"error\w*\s+(en\s+)?(la\s+)?medid"]
 ANOMALIAS_SIN_COSTO = {1: "Cambio de uso", 12: "Equipo no adecuado (avance tecnológico)",
                        13: "Medidor no registrado en SGC", 16: "Equipo dentro del límite de propiedad (otros)"}
 _CAT_ANOM = [
@@ -2787,6 +2795,9 @@ def leer_acta(orden):
                     n = norm(a["cat"]).lower()
                     for num_a, pat in _CAT_ANOM:
                         if re.search(pat, n):
+                            if num_a == 16 and any(re.search(p_, norm(a.get("tipo", "")).lower())
+                                                   for p_ in OTROS_CON_COBRO):
+                                num_a = 17               # OTROS - Error en la medida: tiene cobro
                             res["anomalias"].add(num_a)
                     if "servicio directo con medidor" in n:
                         res["anomalias"].add(15 if re.search(r"(?<!no )registra", norm(a["tipo"]).lower()) else 5)
@@ -2819,7 +2830,9 @@ def validar_acta(d):
     # si el campo de la prueba viene VACÍO se deja pasar: solo se marcan los que están mal llenados
     if display_malo and d.get("DISPLAY") and d.get("DISPLAY") != "NO CONFORME":
         nov.append(f"Reporta display malo pero DISPLAY dice {ver('DISPLAY')} (debe ser NO CONFORME)")
-    if d.get("DISPLAY") == "NO CONFORME" and not display_malo:
+    # medidor o bornera quemada: el display también se quema, NO CONFORME sin anomalía de display es válido
+    quemado = bool(re.search(r"(medidor|bornera|borne)\W+(?:\w+\W+){0,3}?quemad|quemad\w*\W+(?:\w+\W+){0,3}?(medidor|bornera|borne)", todo))
+    if d.get("DISPLAY") == "NO CONFORME" and not display_malo and not quemado:
         nov.append("DISPLAY dice NO CONFORME pero no reporta ninguna anomalía de display")
 
     # 7) CONEXIONES con la anomalía 3
