@@ -1371,7 +1371,11 @@ def siprem_entrar(page):
                           SIPREM_EMPRESA)
         print("Empresa puesta:", emp.input_value())
         page.click('button[type="submit"], input[type="submit"], button:has-text("LOGIN")')
-        page.wait_for_load_state("networkidle", timeout=20_000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=30_000)
+        except Exception:                      # SIPREM a veces deja peticiones abiertas: no es error
+            page.wait_for_load_state("domcontentloaded", timeout=30_000)
+            page.wait_for_timeout(3000)
 
     llenar_y_entrar()
     # Aviso "Ya existe una sesion iniciada... ¿Desea cerrar la otra sesion?" -> Si
