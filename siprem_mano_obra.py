@@ -2596,7 +2596,7 @@ ANOMALIAS_CON_VIDEO = {3, 5, 6, 9, 15}
 SUBTIPOS_CON_VIDEO = ["bobina aislada", "disco frenado", "registra sin carga", "no integra",
                       "led de impulsos en mal estado", "puente interno"]
 CAMPANA_TO = {"TO253", "TO256", "TO279", "TO280", "TO283"}
-TO_SIN_COBRO = {"TO826", "TO836"}                # no se cobra nada: ni mano de obra ni material
+TO_SIN_COBRO = {"TO280", "TO826", "TO836"}       # no se cobra nada nunca: ni mano de obra ni material (si cobran, se pasa a NO)
 ANOMALIAS_CAMBIO_MEDIDOR = {4, 5, 7, 11, 12}     # cada vez que se reportan hay que cambiar el medidor
 _CAT_TITULO = re.compile(r"(?:^|(?<=\s))([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ ,/.()]{2,}?)\s+-(?=\s|$)")
 SEP = " | "                                      # separa las anomalías cuando el acta trae varias
