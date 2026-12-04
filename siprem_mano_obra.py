@@ -703,6 +703,24 @@ def lleva_mo_sin_acta(descripciones):
     return bool({norm(d) for d in descripciones} & {norm(x) for x in NO_DESCARGAR_ACTA})
 
 
+def sin_cobro_por_tipo(tipo_txt, orden, cat, irreg_mo):
+    """TO280 / TO826 / TO836 no se cobran... salvo estrato 4 o más (o comercial/industrial/oficial)
+    con irregularidad (AV341/AV342 o irregularidad reportada en el acta): esa sí se cobra normal."""
+    if not any(t in norm(tipo_txt) for t in TO_SIN_COBRO):
+        return False
+    c = norm(cat or "")
+    m = re.search(r"ESTRATO\s*(\d)|\bE\.?\s*(\d)\b", c)
+    alto = bool(re.search(r"COMERCIAL|INDUSTRIAL|OFICIAL", c)) or bool(m and int(m.group(1) or m.group(2)) >= 4)
+    irreg = irreg_mo
+    if not irreg:
+        try:
+            d = leer_acta(orden) or {}
+            irreg = d.get("IRREGULARIDAD", "") not in ("", "SIN ANOMALÍA") or bool(d.get("anomalias"))
+        except Exception:
+            pass
+    return not (alto and irreg)
+
+
 def categoria_del_acta(orden):
     """Categoría/estrato de la orden según su acta (TIPO CLIENTE), o None si no hay acta."""
     d = leer_acta(orden)
@@ -930,8 +948,10 @@ def main():
             cobro = "NO"
         else:
             cobro = "SI"
-        if any(t in norm(" ".join(map(str, sub.get("Tipo Orden", [])))) for t in TO_SIN_COBRO):
-            cobro = "NO"                       # TO826 / TO836: no se cobra ni mano de obra ni material
+        if sin_cobro_por_tipo(" ".join(map(str, sub.get("Tipo Orden", []))), g.split("|")[0], cat, irreg):
+            cobro = "NO"                       # TO280/TO826/TO836: no se cobra (salvo estrato 4+ con irregularidad)
+        elif any(t in norm(" ".join(map(str, sub.get("Tipo Orden", [])))) for t in TO_SIN_COBRO):
+            cobro = "SI"                       # TO280/TO826/TO836 estrato 4+ con irregularidad: se cobra
         lista = sub[sub["_enlista"]]
         acc[g] = {"proc": proc, "cat": cat, "irreg": irreg, "cobro": cobro,
                   "alguna_si": bool(lista["_real"].any()), "n_lista": len(lista)}
@@ -1048,7 +1068,7 @@ def main():
             proc = "PQR" if "PQR" in norm(r["Tipo Proceso"]) else "CAMPANA"
             cat = categoria_del_acta(r["_orden"])
             ya = {"proc": proc, "cat": cat, "irreg": False, "cobro": "SI" if proc == "PQR" else "?"}
-            if any(t in norm(r.get("Tipo Orden", "")) for t in TO_SIN_COBRO):
+            if sin_cobro_por_tipo(r.get("Tipo Orden", ""), r["_orden"], cat, False):
                 ya["cobro"] = "NO"
             a = ya
         proc, cat = a["proc"], a["cat"]
@@ -2596,7 +2616,7 @@ ANOMALIAS_CON_VIDEO = {3, 5, 6, 9, 15}
 SUBTIPOS_CON_VIDEO = ["bobina aislada", "disco frenado", "registra sin carga", "no integra",
                       "led de impulsos en mal estado", "puente interno"]
 CAMPANA_TO = {"TO253", "TO256", "TO279", "TO280", "TO283"}
-TO_SIN_COBRO = {"TO280", "TO826", "TO836"}       # no se cobra nada nunca: ni mano de obra ni material (si cobran, se pasa a NO)
+TO_SIN_COBRO = {"TO280", "TO826", "TO836"}       # no se cobra (MO ni material) salvo estrato 4+ con irregularidad
 ANOMALIAS_CAMBIO_MEDIDOR = {4, 5, 7, 11, 12}     # cada vez que se reportan hay que cambiar el medidor
 _CAT_TITULO = re.compile(r"(?:^|(?<=\s))([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ ,/.()]{2,}?)\s+-(?=\s|$)")
 SEP = " | "                                      # separa las anomalías cuando el acta trae varias
