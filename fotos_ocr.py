@@ -180,10 +180,11 @@ def revisar(ruta):
     d.close()
     # 3) lo que todavía falte: la IA de imágenes (Gemini con las claves de la página) lee los seriales.
     #    No se le dice qué número buscamos: transcribe lo que ve y aquí se compara (así no "inventa" que sí).
-    por_ia = set()
+    por_ia, ia_ok = set(), all(hallado.values())
     if not all(hallado.values()) and EN_NUBE and os.environ.get("FOTOS_IA", "1") == "1":
         try:
             leidos = leer_con_ia(guardadas)
+            ia_ok = True
             for k in hallado:
                 if not hallado[k] and _aparece(buscar[k], " ".join(leidos)):
                     hallado[k] = True
@@ -197,7 +198,7 @@ def revisar(ruta):
     return {"Orden": orden, "Fecha acta": a["fecha"], "Técnico": a["tecnico"], "Medidor acta": a["medidor"],
             "Medidor en foto": med, "Bolsa acta": a["bolsa"] or "—", "Bolsa en foto": bol, "Resultado": res,
             "Fotos revisadas": n_fotos, "Revisado": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
-            "Revisado con IA": "SI" if EN_NUBE and os.environ.get("FOTOS_IA", "1") == "1" else ""}
+            "Revisado con IA": "SI2" if ia_ok else ""}
 
 
 def ordenes_del_mes():
@@ -242,7 +243,7 @@ def leer_con_ia(imagenes):
         fotos.append(base64.b64encode(b.getvalue()).decode())
     vistos = []
     for i in range(0, len(fotos), 12):
-        r = nube.llamar("ia", texto=PROMPT_IA, imagenes=fotos[i:i + 12])
+        r = nube.llamar("robot_ia", texto=PROMPT_IA, imagenes=fotos[i:i + 12])
         dat = r.get("datos") or {}
         for k in ("medidores", "bolsas"):
             vistos += [str(x) for x in (dat.get(k) or [])]
@@ -307,7 +308,7 @@ def main():
     if EN_NUBE and "Revisado con IA" not in df.columns:
         df["Revisado con IA"] = ""
     if EN_NUBE:                                       # las que quedaron "REVISAR" sin IA se repasan con la IA
-        rep_ = (df["Resultado"] == "REVISAR") & (df.get("Revisado con IA", "") != "SI")
+        rep_ = (df["Resultado"] == "REVISAR") & (df["Revisado con IA"] != "SI2")    # SI2: ya pasó por la IA nueva
         df = df[~rep_]
     hechas = set(df["Orden"]) | no_aplica
     locales = {f[:-4] for f in os.listdir(ORD) if f.lower().endswith(".pdf")} if os.path.isdir(ORD) else set()
