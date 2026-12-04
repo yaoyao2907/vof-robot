@@ -30,5 +30,6 @@ jobs:
           PUENTE_ADMIN: ${{ secrets.PUENTE_ADMIN }}
           VOF_DIR: vof
           MINUTOS: "24"
+          OMP_THREAD_LIMIT: "1"
           PYTHONUNBUFFERED: "1"
         run: python fotos_ocr.py

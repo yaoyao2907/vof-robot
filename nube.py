@@ -190,3 +190,8 @@ def limpiar_resultados_viejos():
             if a["id"] != ultimo["id"]:
                 llamar("robot_papelera", id=a["id"])
                 print(f"  Papelera de Drive: RESULTADO/{a['nombre']}")
+
+
+def lista_ordenes():
+    """{orden: archivo} de las actas que hay en Drive (VOF CAMP/ORDENES)."""
+    return {a["nombre"][:-4]: a for a in lista("ORDENES") if a["nombre"].lower().endswith(".pdf")}

@@ -161,10 +161,11 @@ def revisar(ruta):
                         hallado[k] = True
             if all(hallado.values()):
                 break
-    # 2) lo que falte, por lectura de texto (Tesseract), derechas y giradas
+    # 2) lo que falte, por lectura de texto (Tesseract), derechas y giradas (máx. ~2 min por acta)
+    tope = time.time() + 120
     for angulos in ((0,), (90, 270)):
         for im in guardadas:
-            if all(hallado.values()):
+            if all(hallado.values()) or time.time() > tope:
                 break
             lado = max(im.size)
             g = im.resize((int(im.width * 1400 / lado), int(im.height * 1400 / lado))) if lado != 1400 else im
@@ -183,6 +184,25 @@ def revisar(ruta):
     return {"Orden": orden, "Fecha acta": a["fecha"], "Técnico": a["tecnico"], "Medidor acta": a["medidor"],
             "Medidor en foto": med, "Bolsa acta": a["bolsa"] or "—", "Bolsa en foto": bol, "Resultado": res,
             "Fotos revisadas": n_fotos, "Revisado": datetime.datetime.now().strftime("%d/%m/%Y %H:%M")}
+
+
+def ordenes_del_mes():
+    """Órdenes de este mes con mano de obra de cambio/instalación de medidor, según el acumulado de resultados."""
+    import pandas as pd
+    ruta = os.path.join(BASE, "RESULTADO", "acumulado_resultados.xlsx")
+    if EN_NUBE:
+        try:
+            import nube
+            nube.bajar_patron("RESULTADO", "acumulado_resultados.xlsx")
+        except Exception as e:
+            print("No pude bajar el acumulado:", e)
+    if not os.path.exists(ruta):
+        print("No está el acumulado: se revisan las actas por su texto.")
+        return None
+    a = pd.read_excel(ruta, sheet_name="Acciones", dtype=str).fillna("")
+    f = pd.to_datetime(a["Fecha"], dayfirst=True, errors="coerce").dt.date
+    ok = (f >= DESDE) & a["Mano de obra"].str.upper().str.contains(RE_INST.pattern, regex=True)
+    return set(a.loc[ok, "Orden"].str.strip())
 
 
 def cargar_previo():
@@ -239,21 +259,28 @@ def main():
         import nube
         nube.bajar_patron(CARPETA, "fotos_verificacion.xlsx")
     df, no_aplica = cargar_previo()
+    objetivo = ordenes_del_mes()
     hechas = set(df["Orden"]) | no_aplica
     locales = {f[:-4] for f in os.listdir(ORD) if f.lower().endswith(".pdf")} if os.path.isdir(ORD) else set()
     if EN_NUBE:                                         # las que están en Drive y no en la caché se bajan al ir
         en_drive = {a["nombre"][:-4]: a for a in nube.lista("ORDENES") if a["nombre"].lower().endswith(".pdf")}
     else:
         en_drive = {}
-    corte = time.mktime((DESDE - datetime.timedelta(days=2)).timetuple())
-    locales = {o for o in locales if os.path.getmtime(os.path.join(ORD, f"{o}.pdf")) >= corte}
-    en_drive = {o: a for o, a in en_drive.items() if a.get("t", 0) / 1000 >= corte}
+    if objetivo is not None:                          # guía: el acumulado dice cuáles tienen esa mano de obra
+        en_drive = {o: a for o, a in en_drive.items() if o in objetivo}
+        locales = {o for o in locales if o in objetivo}
+        print(f"Del acumulado: {len(objetivo)} órdenes de este mes con mano de obra de cambio/instalación de medidor "
+              f"({len(objetivo - locales - set(en_drive))} todavía sin acta)")
+    else:                                             # sin acumulado: por fecha del archivo
+        corte = time.mktime((DESDE - datetime.timedelta(days=2)).timetuple())
+        locales = {o for o in locales if os.path.getmtime(os.path.join(ORD, f"{o}.pdf")) >= corte}
+        en_drive = {o: a for o, a in en_drive.items() if a.get("t", 0) / 1000 >= corte}
     pend = sorted((locales | set(en_drive)) - hechas, reverse=True)   # las más nuevas primero
     print(f"Actas: {len(locales | set(en_drive))} | ya revisadas: {len(hechas)} | pendientes: {len(pend)}")
     filas, nuevas_na, n, viejos = [], set(), 0, set()
     limite = t0 + MINUTOS * 60
     # primero las que ya están aquí (caché); de Drive se bajan pocas por vuelta (son pesadas)
-    pend = [o for o in pend if o in locales] + [o for o in pend if o not in locales][:int(os.environ.get("MAX_DRIVE", "30"))]
+    pend = [o for o in pend if o in locales] + [o for o in pend if o not in locales][:int(os.environ.get("MAX_DRIVE", "200"))]
 
     def subir():
         if EN_NUBE:
