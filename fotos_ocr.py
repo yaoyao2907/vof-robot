@@ -28,8 +28,14 @@ COLS = ["Orden", "Fecha acta", "Técnico", "Medidor acta", "Medidor en foto", "B
         "Resultado", "Fotos revisadas", "Revisado"]
 
 # mano de obra de instalación de medidor (texto de TRABAJOS EJECUTADOS del acta)
-RE_INST = re.compile(r"INST\.?\s*(COMPLETA|MEDIDOR|ACTDA Y MEDIDOR|CAJA Y MEDIDOR)|CAMBIO DE MEDIDOR|"
-                     r"INSTALACION(/CAMBIO)? DE MEDIDOR|NORMALIZACION CON\s+MEDIDOR", re.I)
+MO_CAMBIO_MEDIDOR = [
+    "INST. MEDIDOR", "INST. MEDIDOR MASIVO", "INST. ACTDA Y MEDIDOR", "INST. CAJA Y MEDIDOR",
+    "INST. CAJA Y MEDIDOR MASIVO", "INST. MEDIDOR Y ADECUACION DE ACOMETIDA", "INST. MEDIDOR Y ADECUACION DE CAJA",
+    "INST. MEDIDOR Y ADECUACION DE CAJA Y ACOMETIDA", "INST. COMPLETA SUMINISTRO MD", "INST. COMPLETA SUMINISTRO MASIVO MD",
+    "SUMINISTRO REQUIERE NORMALIZACION CON MEDIDOR", "REVISADO REQUIERE NORMALIZACION CON MEDIDOR",
+    "CAMBIO DE MEDIDOR MD", "INSTALACION/CAMBIO DE MEDIDOR MD"]
+RE_INST = re.compile("|".join(re.escape(m).replace(r"\ ", r"\s+") for m in MO_CAMBIO_MEDIDOR), re.I)
+DESDE = datetime.date.today().replace(day=1)          # solo actas de este mes
 
 
 def _pdf(ruta):
@@ -106,6 +112,12 @@ def revisar(ruta):
         a = datos_acta(ruta)
     except Exception as e:
         return {"Orden": orden, "Resultado": f"ERROR leyendo acta: {str(e)[:60]}"}
+    try:
+        f_ = datetime.datetime.strptime(a["fecha"], "%d/%m/%Y").date()
+    except Exception:
+        f_ = None
+    if f_ and f_ < DESDE:
+        return {"Orden": orden, "_viejo": True}          # de meses anteriores: no se revisa
     if not a["inst"] or not a["medidor"]:
         return {"Orden": orden, "_no_aplica": True}
     buscar = {"med": a["medidor"], "bol": a["bolsa"]}
@@ -233,9 +245,12 @@ def main():
         en_drive = {a["nombre"][:-4]: a for a in nube.lista("ORDENES") if a["nombre"].lower().endswith(".pdf")}
     else:
         en_drive = {}
+    corte = time.mktime((DESDE - datetime.timedelta(days=2)).timetuple())
+    locales = {o for o in locales if os.path.getmtime(os.path.join(ORD, f"{o}.pdf")) >= corte}
+    en_drive = {o: a for o, a in en_drive.items() if a.get("t", 0) / 1000 >= corte}
     pend = sorted((locales | set(en_drive)) - hechas, reverse=True)   # las más nuevas primero
     print(f"Actas: {len(locales | set(en_drive))} | ya revisadas: {len(hechas)} | pendientes: {len(pend)}")
-    filas, nuevas_na, n = [], set(), 0
+    filas, nuevas_na, n, viejos = [], set(), 0, set()
     limite = t0 + MINUTOS * 60
     # primero las que ya están aquí (caché); de Drive se bajan pocas por vuelta (son pesadas)
     pend = [o for o in pend if o in locales] + [o for o in pend if o not in locales][:int(os.environ.get("MAX_DRIVE", "30"))]
@@ -281,7 +296,9 @@ def main():
             except Exception as e:
                 r = {"Orden": o, "Resultado": f"ERROR: {str(e)[:60]}"}
             n += 1
-            if r.get("_no_aplica"):
+            if r.get("_viejo"):
+                viejos.add(o)
+            elif r.get("_no_aplica"):
                 nuevas_na.add(o)
             else:
                 filas.append(r)
