@@ -236,54 +236,68 @@ def main():
     print(f"Actas: {len(locales | set(en_drive))} | ya revisadas: {len(hechas)} | pendientes: {len(pend)}")
     filas, nuevas_na, n = [], set(), 0
     limite = t0 + MINUTOS * 60
+    # primero las que ya están aquí (caché); de Drive se bajan pocas por vuelta (son pesadas)
+    pend = [o for o in pend if o in locales] + [o for o in pend if o not in locales][:int(os.environ.get("MAX_DRIVE", "30"))]
 
-    def ruta_de(o):
-        r = os.path.join(ORD, f"{o}.pdf")
-        if not os.path.exists(r) and o in en_drive:
-            nube.bajar("ORDENES", en_drive[o])
-        return r
+    def subir():
+        if EN_NUBE:
+            nube.llamar("robot_subir", ruta="RESULTADO", nombre="fotos_verificacion.xlsx",
+                        b64=__import__("base64").b64encode(open(SAL, "rb").read()).decode())
 
-    with ProcessPoolExecutor(max_workers=max(2, os.cpu_count() or 2)) as ex:
-        futs, it = {}, iter(pend)
-        def lanzar():
-            for o in it:
-                if time.time() > limite:
-                    return
-                try:
-                    futs[ex.submit(revisar, ruta_de(o))] = o
-                except Exception as e:
-                    print(f"  no pude traer {o}: {e}")
-                    continue
+    def parcial():
+        guardar(pd.concat([df, pd.DataFrame(filas)], ignore_index=True).fillna(""), no_aplica | nuevas_na)
+        subir()
+        print(f"  … guardado parcial: {n} actas en esta vuelta", flush=True)
+
+    ult_guardado = time.time()
+    trab = max(2, os.cpu_count() or 2)
+    ex = ProcessPoolExecutor(max_workers=trab)
+    futs, it = {}, iter(pend)
+
+    def lanzar():
+        for o in it:
+            if time.time() > limite:
                 return
-        for _ in range(max(2, os.cpu_count() or 2) * 2):
+            try:
+                r = os.path.join(ORD, f"{o}.pdf")
+                if not os.path.exists(r):
+                    nube.bajar("ORDENES", en_drive[o])
+                futs[ex.submit(revisar, r)] = o
+                return
+            except Exception as e:
+                print(f"  no pude traer un acta: {str(e)[:60]}")
+    for _ in range(trab * 2):
+        lanzar()
+    while futs and time.time() < limite + 180:          # tope duro: 3 min después del límite se corta
+        listos = [f for f in futs if f.done()]
+        if not listos:
+            time.sleep(0.5)
+            continue
+        for f in listos:
+            o = futs.pop(f)
+            try:
+                r = f.result()
+            except Exception as e:
+                r = {"Orden": o, "Resultado": f"ERROR: {str(e)[:60]}"}
+            n += 1
+            if r.get("_no_aplica"):
+                nuevas_na.add(o)
+            else:
+                filas.append(r)
             lanzar()
-        while futs:
-            for f in as_completed(list(futs)):
-                o = futs.pop(f)
-                try:
-                    r = f.result()
-                except Exception as e:
-                    r = {"Orden": o, "Resultado": f"ERROR: {str(e)[:60]}"}
-                n += 1
-                if r.get("_no_aplica"):
-                    nuevas_na.add(o)
-                else:
-                    filas.append(r)
-                    print(f"  {o}: medidor {r.get('Medidor en foto', '?')} | bolsa {r.get('Bolsa en foto', '?')}", flush=True)
-                if n % 50 == 0:
-                    print(f"  … {n} actas revisadas en esta vuelta", flush=True)
-                lanzar()
-                break
+        if time.time() - ult_guardado > 300:            # cada 5 min deja el avance en Drive
+            parcial()
+            ult_guardado = time.time()
+    ex.shutdown(wait=False, cancel_futures=True)
     df = pd.concat([df, pd.DataFrame(filas)], ignore_index=True).fillna("")
     no_aplica |= nuevas_na
     guardar(df, no_aplica)
     quedan = len(pend) - n
     print(f"\nEsta vuelta: {n} actas ({len(filas)} con instalación de medidor). Quedan pendientes: {max(0, quedan)}. "
           f"Tiempo: {(time.time() - t0) / 60:.1f} min")
-    if EN_NUBE:
-        nube.llamar("robot_subir", ruta="RESULTADO", nombre="fotos_verificacion.xlsx",
-                    b64=__import__("base64").b64encode(open(SAL, "rb").read()).decode())
-        print("Resultado subido a Drive: RESULTADO/fotos_verificacion.xlsx")
+    subir()
+    print("Resultado guardado: RESULTADO/fotos_verificacion.xlsx")
+    os._exit(0)                                          # no esperar actas que quedaron a medias
 
 
 if __name__ == "__main__":
