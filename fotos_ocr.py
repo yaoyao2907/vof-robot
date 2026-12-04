@@ -3,7 +3,7 @@ Solo órdenes con mano de obra de INSTALACIÓN DE MEDIDOR: busca en las fotos de
   1) el número del medidor INSTALADO (el que está escrito en el acta)
   2) el número de la BOLSA DE CUSTODIA (material seriado instalado, p. ej. BMP029477)
 Trabaja ~25 min por vuelta: revisa las pendientes, guarda el resultado en Drive
-(RESULTADO/fotos_verificacion.xlsx) y la siguiente vuelta sigue con las que falten.
+(VALIDACION DE FOTOS/fotos_verificacion.xlsx) y la siguiente vuelta sigue con las que falten.
 Uso local:   python fotos_ocr.py "G:\\Mi unidad\\VOF CAMP"
 En la nube:  lo corre .github/workflows/fotos.yml (con nube.py para bajar/subir de Drive)."""
 import os, re, io, sys, time, datetime, warnings
@@ -13,7 +13,8 @@ warnings.filterwarnings("ignore")
 EN_NUBE = bool(os.environ.get("PUENTE_URL"))
 BASE = os.environ.get("VOF_DIR") or (sys.argv[1] if len(sys.argv) > 1 else r"G:\Mi unidad\VOF CAMP")
 ORD = os.path.join(BASE, "ORDENES")
-SAL = os.path.join(BASE, "RESULTADO", "fotos_verificacion.xlsx")
+CARPETA = "VALIDACION DE FOTOS"                    # G:\Mi unidad\VOF CAMP\VALIDACION DE FOTOS
+SAL = os.path.join(BASE, CARPETA, "fotos_verificacion.xlsx")
 if EN_NUBE:                                         # repo público: el log no muestra órdenes ni nombres
     class _Tapar:
         NUM = re.compile(r"\b\d{6,}\b")
@@ -224,7 +225,7 @@ def main():
     t0 = time.time()
     if EN_NUBE:
         import nube
-        nube.bajar_patron("RESULTADO", "fotos_verificacion.xlsx")
+        nube.bajar_patron(CARPETA, "fotos_verificacion.xlsx")
     df, no_aplica = cargar_previo()
     hechas = set(df["Orden"]) | no_aplica
     locales = {f[:-4] for f in os.listdir(ORD) if f.lower().endswith(".pdf")} if os.path.isdir(ORD) else set()
@@ -241,7 +242,7 @@ def main():
 
     def subir():
         if EN_NUBE:
-            nube.llamar("robot_subir", ruta="RESULTADO", nombre="fotos_verificacion.xlsx",
+            nube.llamar("robot_subir", ruta=CARPETA, nombre="fotos_verificacion.xlsx",
                         b64=__import__("base64").b64encode(open(SAL, "rb").read()).decode())
 
     def parcial():
@@ -296,7 +297,7 @@ def main():
     print(f"\nEsta vuelta: {n} actas ({len(filas)} con instalación de medidor). Quedan pendientes: {max(0, quedan)}. "
           f"Tiempo: {(time.time() - t0) / 60:.1f} min")
     subir()
-    print("Resultado guardado: RESULTADO/fotos_verificacion.xlsx")
+    print("Resultado guardado: VALIDACION DE FOTOS/fotos_verificacion.xlsx")
     os._exit(0)                                          # no esperar actas que quedaron a medias
 
 
