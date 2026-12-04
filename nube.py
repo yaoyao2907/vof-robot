@@ -104,7 +104,7 @@ def aligerar_pdf(ruta):
         import pymupdf
         doc = pymupdf.open(ruta)
         try:
-            doc.rewrite_images(dpi_threshold=130, dpi_target=110, quality=60)
+            doc.rewrite_images(dpi_threshold=170, dpi_target=150, quality=72)
         except TypeError:
             doc.rewrite_images(dpi_target=110, quality=60)
         b = doc.tobytes(garbage=3, deflate=True)

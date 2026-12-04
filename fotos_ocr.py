@@ -25,7 +25,7 @@ if EN_NUBE:                                         # repo público: el log no m
     sys.stdout, sys.stderr = _Tapar(sys.stdout), _Tapar(sys.stderr)
 MINUTOS = float(os.environ.get("MINUTOS", "24"))          # tiempo de trabajo por vuelta
 COLS = ["Orden", "Fecha acta", "Técnico", "Medidor acta", "Medidor en foto", "Bolsa acta", "Bolsa en foto",
-        "Resultado", "Fotos revisadas", "Revisado"]
+        "Resultado", "Fotos revisadas", "Revisado", "Revisado con IA"]
 
 # mano de obra de instalación de medidor (texto de TRABAJOS EJECUTADOS del acta)
 MO_CAMBIO_MEDIDOR = [
@@ -178,12 +178,26 @@ def revisar(ruta):
                 if all(hallado.values()):
                     break
     d.close()
-    med = "SÍ" if hallado["med"] else "NO SE VE"
-    bol = "NO APLICA" if not a["bolsa"] else ("SÍ" if hallado["bol"] else "NO SE VE")
-    res = "OK" if med == "SÍ" and bol in ("SÍ", "NO APLICA") else "REVISAR"
+    # 3) lo que todavía falte: la IA de imágenes (Gemini con las claves de la página) lee los seriales.
+    #    No se le dice qué número buscamos: transcribe lo que ve y aquí se compara (así no "inventa" que sí).
+    por_ia = set()
+    if not all(hallado.values()) and EN_NUBE and os.environ.get("FOTOS_IA", "1") == "1":
+        try:
+            leidos = leer_con_ia(guardadas)
+            for k in hallado:
+                if not hallado[k] and _aparece(buscar[k], " ".join(leidos)):
+                    hallado[k] = True
+                    por_ia.add(k)
+        except Exception as e:
+            print(f"  IA no disponible: {str(e)[:80]}", flush=True)
+    d = None
+    med = ("SÍ (IA)" if "med" in por_ia else "SÍ") if hallado["med"] else "NO SE VE"
+    bol = "NO APLICA" if not a["bolsa"] else (("SÍ (IA)" if "bol" in por_ia else "SÍ") if hallado["bol"] else "NO SE VE")
+    res = "OK" if med.startswith("SÍ") and (bol.startswith("SÍ") or bol == "NO APLICA") else "REVISAR"
     return {"Orden": orden, "Fecha acta": a["fecha"], "Técnico": a["tecnico"], "Medidor acta": a["medidor"],
             "Medidor en foto": med, "Bolsa acta": a["bolsa"] or "—", "Bolsa en foto": bol, "Resultado": res,
-            "Fotos revisadas": n_fotos, "Revisado": datetime.datetime.now().strftime("%d/%m/%Y %H:%M")}
+            "Fotos revisadas": n_fotos, "Revisado": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
+            "Revisado con IA": "SI" if EN_NUBE and os.environ.get("FOTOS_IA", "1") == "1" else ""}
 
 
 def ordenes_del_mes():
@@ -203,6 +217,36 @@ def ordenes_del_mes():
     f = pd.to_datetime(a["Fecha"], dayfirst=True, errors="coerce").dt.date
     ok = (f >= DESDE) & a["Mano de obra"].str.upper().str.contains(RE_INST.pattern, regex=True)
     return set(a.loc[ok, "Orden"].str.strip())
+
+
+PROMPT_IA = ("Eres un verificador de fotos de órdenes de servicio de energía. En estas fotos busca y TRANSCRIBE "
+             "exactamente, carácter por carácter, todos los números de serie que veas impresos en: (a) la placa o "
+             "etiqueta de los MEDIDORES de energía (número de serie, normalmente de 7 a 10 dígitos, a veces con "
+             "código de barras), y (b) las BOLSAS DE CUSTODIA o de seguridad (código impreso tipo BMG004800 o "
+             "BMP029477, junto a un código de barras). No inventes ni completes números que no se lean bien; si un "
+             "carácter no se distingue, omite ese número. Ignora fechas, coordenadas, direcciones, lecturas del "
+             "display y números escritos a mano en la planilla. Responde SOLO JSON: "
+             '{"medidores": ["..."], "bolsas": ["..."]}')
+
+
+def leer_con_ia(imagenes):
+    """Manda las fotos (en lotes) a la IA del puente y devuelve todos los seriales que leyó."""
+    import base64
+    import nube
+    fotos = []
+    for im in imagenes[:36]:
+        g = im.copy()
+        g.thumbnail((1280, 1280))
+        b = io.BytesIO()
+        g.convert("L").save(b, "JPEG", quality=82)
+        fotos.append(base64.b64encode(b.getvalue()).decode())
+    vistos = []
+    for i in range(0, len(fotos), 12):
+        r = nube.llamar("ia", texto=PROMPT_IA, imagenes=fotos[i:i + 12])
+        dat = r.get("datos") or {}
+        for k in ("medidores", "bolsas"):
+            vistos += [str(x) for x in (dat.get(k) or [])]
+    return vistos
 
 
 def cargar_previo():
@@ -231,7 +275,7 @@ def guardar(df, no_aplica):
                        columns=["Dato", "Valor"])
     tmp = SAL[:-5] + "_tmp.xlsx"
     with pd.ExcelWriter(tmp, engine="openpyxl") as w:
-        df[COLS].to_excel(w, sheet_name="Fotos", index=False)
+        df.reindex(columns=COLS).fillna("").to_excel(w, sheet_name="Fotos", index=False)
         res.to_excel(w, sheet_name="Resumen", index=False)
         pd.DataFrame(sorted(no_aplica), columns=["Orden"]).to_excel(w, sheet_name="No aplica", index=False)
         ws = w.book["Fotos"]
@@ -242,7 +286,7 @@ def guardar(df, no_aplica):
             for c in fila:
                 if c.value == "NO SE VE" or c.value == "REVISAR":
                     c.fill = rojo
-                elif c.value in ("SÍ", "OK"):
+                elif c.value in ("SÍ", "SÍ (IA)", "OK"):
                     c.fill = verde
         for ws in w.book.worksheets:
             ws.freeze_panes = "A2"
@@ -260,6 +304,11 @@ def main():
         nube.bajar_patron(CARPETA, "fotos_verificacion.xlsx")
     df, no_aplica = cargar_previo()
     objetivo = ordenes_del_mes()
+    if EN_NUBE and "Revisado con IA" not in df.columns:
+        df["Revisado con IA"] = ""
+    if EN_NUBE:                                       # las que quedaron "REVISAR" sin IA se repasan con la IA
+        rep_ = (df["Resultado"] == "REVISAR") & (df.get("Revisado con IA", "") != "SI")
+        df = df[~rep_]
     hechas = set(df["Orden"]) | no_aplica
     locales = {f[:-4] for f in os.listdir(ORD) if f.lower().endswith(".pdf")} if os.path.isdir(ORD) else set()
     if EN_NUBE:                                         # las que están en Drive y no en la caché se bajan al ir
