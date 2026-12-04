@@ -930,6 +930,8 @@ def main():
             cobro = "NO"
         else:
             cobro = "SI"
+        if any(t in norm(" ".join(map(str, sub.get("Tipo Orden", [])))) for t in TO_SIN_COBRO):
+            cobro = "NO"                       # TO826 / TO836: no se cobra ni mano de obra ni material
         lista = sub[sub["_enlista"]]
         acc[g] = {"proc": proc, "cat": cat, "irreg": irreg, "cobro": cobro,
                   "alguna_si": bool(lista["_real"].any()), "n_lista": len(lista)}
@@ -1046,6 +1048,8 @@ def main():
             proc = "PQR" if "PQR" in norm(r["Tipo Proceso"]) else "CAMPANA"
             cat = categoria_del_acta(r["_orden"])
             ya = {"proc": proc, "cat": cat, "irreg": False, "cobro": "SI" if proc == "PQR" else "?"}
+            if any(t in norm(r.get("Tipo Orden", "")) for t in TO_SIN_COBRO):
+                ya["cobro"] = "NO"
             a = ya
         proc, cat = a["proc"], a["cat"]
         t = r["_tipo"]
@@ -2550,7 +2554,7 @@ def cambios_material_desde_resultado():
 # ===================== ANOMALÍAS DEL ACTA (PDF en ORDENES) =====================
 # Anomalías sin costo: si la orden SOLO trae estas, no se cobra (campaña). Con otra que sí cobra, se cobra.
 # OTROS: se lee la sub-anomalía. Las de esta lista SÍ cobran (anomalía 17); las demás de OTROS quedan como 16 (sin costo).
-OTROS_CON_COBRO = [r"error\w*\s+(en\s+)?(la\s+)?medid"]
+OTROS_SIN_COBRO = [r"limite de propiedad", r"no registrado en (el )?sgc"]   # las únicas de OTROS que no cobran
 ANOMALIAS_SIN_COSTO = {1: "Cambio de uso", 12: "Equipo no adecuado (avance tecnológico)",
                        13: "Medidor no registrado en SGC", 16: "Equipo dentro del límite de propiedad (otros)"}
 _CAT_ANOM = [
@@ -2590,8 +2594,10 @@ COLS_VALIDACION = ["APLICA PARE", "SE NECESITA VIDEO", "LO SUBIÓ AL APLICATIVO"
                    "NOVEDAD IRREGULARIDAD"]
 ANOMALIAS_CON_VIDEO = {3, 5, 6, 9, 15}
 SUBTIPOS_CON_VIDEO = ["bobina aislada", "disco frenado", "registra sin carga", "no integra",
-                      "led de impulsos en mal estado"]
+                      "led de impulsos en mal estado", "puente interno"]
 CAMPANA_TO = {"TO253", "TO256", "TO279", "TO280", "TO283"}
+TO_SIN_COBRO = {"TO826", "TO836"}                # no se cobra nada: ni mano de obra ni material
+ANOMALIAS_CAMBIO_MEDIDOR = {4, 5, 7, 11, 12}     # cada vez que se reportan hay que cambiar el medidor
 _CAT_TITULO = re.compile(r"(?:^|(?<=\s))([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ ,/.()]{2,}?)\s+-(?=\s|$)")
 SEP = " | "                                      # separa las anomalías cuando el acta trae varias
 
@@ -2711,6 +2717,7 @@ def leer_acta(orden):
                     mejor = buenos[0] if buenos else (min(nums, key=lambda n: abs(n - esperado)) if esperado else max(nums))
                     res["PROYECTADO KWH"] = mejor
                     res["PROYECTADO CUADRA"] = bool(buenos)
+                    res["_PROY_NUMS"] = nums
                     # ¿Está bien escrito? Debe llevar la unidad kWh pegada al número, sin "mil", y una cifra lógica (10 a 20.000).
                     unidad, con_mil = "", False
                     for m_ in _mp:
@@ -2795,12 +2802,17 @@ def leer_acta(orden):
                     n = norm(a["cat"]).lower()
                     for num_a, pat in _CAT_ANOM:
                         if re.search(pat, n):
-                            if num_a == 16 and any(re.search(p_, norm(a.get("tipo", "")).lower())
-                                                   for p_ in OTROS_CON_COBRO):
-                                num_a = 17               # OTROS - Error en la medida: tiene cobro
+                            if num_a == 16 and not any(re.search(p_, norm(a.get("tipo", "")).lower())
+                                                       for p_ in OTROS_SIN_COBRO):
+                                num_a = 17               # OTROS con otra sub-anomalía: sí cobra
                             res["anomalias"].add(num_a)
                     if "servicio directo con medidor" in n:
                         res["anomalias"].add(15 if re.search(r"(?<!no )registra", norm(a["tipo"]).lower()) else 5)
+            # Cambio de tarifa (anomalía 1): el proyectado va por 0.5 (kW x 720 x 0.5 = x360), no por 0.3
+            kw_ = res.get("CENSO KW") or 0
+            if 1 in res["anomalias"] and res.get("PROYECTADO") and kw_ and res.get("_PROY_NUMS"):
+                res["PROYECTADO TARIFA"] = True
+                res["PROYECTADO CUADRA"] = any(300 * kw_ <= n <= 450 * kw_ for n in res["_PROY_NUMS"])
         except Exception as e:
             print(f"  AVISO: no pude leer el acta {orden}.pdf ({str(e)[:60]})")
             res = None
@@ -2835,12 +2847,20 @@ def validar_acta(d):
     if d.get("DISPLAY") == "NO CONFORME" and not display_malo and not quemado:
         nov.append("DISPLAY dice NO CONFORME pero no reporta ninguna anomalía de display")
 
-    # 7) CONEXIONES con la anomalía 3
-    if 3 in anom and d.get("CONEXIONES") and d.get("CONEXIONES") != "NO CONFORME":
+    # 7) CONEXIONES: anomalía 3 -> SIEMPRE NO CONFORME; anomalía 6 con NO CONFORME -> validar
+    puente_int = bool(re.search(r"puente interno", todo))
+    if 3 in anom and d.get("CONEXIONES") != "NO CONFORME":
         nov.append(f"Reporta anomalía 3 (conexiones eléctricas alteradas) pero CONEXIONES dice {ver('CONEXIONES')} "
                    "(debe ser NO CONFORME)")
-    if d.get("CONEXIONES") == "NO CONFORME" and 3 not in anom:
-        nov.append("CONEXIONES dice NO CONFORME pero no reporta la anomalía 3 (conexiones eléctricas alteradas)")
+    if puente_int and d.get("CONEXIONES") != "NO CONFORME":
+        nov.append(f"Reporta puente interno en la bobina pero CONEXIONES dice {ver('CONEXIONES')} (debe ser NO CONFORME)")
+    if puente_int and not re.search(r"error (en|de) la medida", tipos):
+        nov.append("Reporta puente interno en la bobina pero no reporta 'Medidor presenta error en la medida'")
+    if d.get("CONEXIONES") == "NO CONFORME" and 3 not in anom and not puente_int:
+        if 6 in anom:
+            nov.append("Validar conexiones: anomalía 6 (acometida) con CONEXIONES NO CONFORME")
+        else:
+            nov.append("CONEXIONES dice NO CONFORME pero no reporta la anomalía 3 (conexiones eléctricas alteradas)")
 
     # 8) GIRO NORMAL con disco malo / error en la medida
     disco_malo = bool(re.search(r"disco\W+(?:\w+\W+){0,3}?(frenad|doblad|corrid|pegad|no gira|mal|dan|rot)", todo))
@@ -3075,7 +3095,8 @@ def exportar_acta_al_resultado():
         if proy == "FALTA":
             nov.append("Falta consumo proyectado")
         elif proy == "VALIDAR":
-            nov.append("Proyectado validar")
+            nov.append("Proyectado validar" + (" (cambio de tarifa: debe ser x0.5, no x0.3)"
+                                               if datos and datos.get("PROYECTADO TARIFA") else ""))
         elif proy == "MAL":
             nov.append("Proyectado mal escrito")
         # Si instalan medidor o caja, lo viejo debe salir en MATERIAL RETIRADO. No se exige si el predio
@@ -3106,6 +3127,12 @@ def exportar_acta_al_resultado():
             cambia_med = bool(re.search(r"INST\.?\s*(COMPLETA|MEDIDOR|ACTDA Y MEDIDOR|CAJA Y MEDIDOR)|CAMBIO DE MEDIDOR|INSTALACION(/CAMBIO)? DE MEDIDOR", mo_))
             if cambia_med and datos.get("IRREGULARIDAD", "") in ("", "SIN ANOMALÍA"):
                 nov.append("Cambia medidor pero no reporta irregularidad")
+        if datos:
+            mo_ = norm(ws.cell(row=fila, column=c_mo).value) if c_mo else ""
+            cambia_med = bool(re.search(r"INST\.?\s*(COMPLETA|MEDIDOR|ACTDA Y MEDIDOR|CAJA Y MEDIDOR)|CAMBIO DE MEDIDOR|INSTALACION(/CAMBIO)? DE MEDIDOR", mo_))
+            exige = sorted(datos.get("anomalias", set()) & ANOMALIAS_CAMBIO_MEDIDOR)
+            if exige and not cambia_med:
+                nov.append(f"Anomalía {', '.join(map(str, exige))} exige cambio de medidor y no se cambió")
         if datos and datos.get("RETIRADO SIN PARADERO"):
             nov.append("No coloca comentario de material retirado: " + datos["RETIRADO"])
         if datos and datos.get("COMENTARIO CONTRADICE"):
