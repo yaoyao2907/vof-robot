@@ -1,0 +1,34 @@
+name: Verificar fotos (medidor y bolsa)
+on:
+  schedule:                    # respaldo: Apps Script lo dispara cada 30 min
+    - cron: "15,45 11-23 * * *"
+    - cron: "15,45 0-3 * * *"
+  workflow_dispatch:
+concurrency: fotos             # independiente del robot de SIPREM; nunca dos de fotos al tiempo
+jobs:
+  fotos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Traer las actas guardadas
+        uses: actions/cache/restore@v4
+        with:
+          path: vof/ORDENES
+          key: actas-${{ github.run_id }}
+          restore-keys: actas-
+      - run: sudo apt-get install -y -qq tesseract-ocr libzbar0 > /dev/null
+      - run: pip install -r requirements.txt pytesseract pyzbar
+      - name: Revisar fotos
+        env:
+          TZ: America/Bogota
+          PUENTE_URL: ${{ secrets.PUENTE_URL }}
+          PUENTE_ADMIN: ${{ secrets.PUENTE_ADMIN }}
+          VOF_DIR: vof
+          MINUTOS: "24"
+          PYTHONUNBUFFERED: "1"
+        run: python fotos_ocr.py

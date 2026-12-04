@@ -1,0 +1,290 @@
+"""ROBOT 2 — Verificador de fotos de las actas (Tesseract).
+Solo órdenes con mano de obra de INSTALACIÓN DE MEDIDOR: busca en las fotos del acta
+  1) el número del medidor INSTALADO (el que está escrito en el acta)
+  2) el número de la BOLSA DE CUSTODIA (material seriado instalado, p. ej. BMP029477)
+Trabaja ~25 min por vuelta: revisa las pendientes, guarda el resultado en Drive
+(RESULTADO/fotos_verificacion.xlsx) y la siguiente vuelta sigue con las que falten.
+Uso local:   python fotos_ocr.py "G:\\Mi unidad\\VOF CAMP"
+En la nube:  lo corre .github/workflows/fotos.yml (con nube.py para bajar/subir de Drive)."""
+import os, re, io, sys, time, datetime, warnings
+from concurrent.futures import ProcessPoolExecutor, as_completed
+
+warnings.filterwarnings("ignore")
+EN_NUBE = bool(os.environ.get("PUENTE_URL"))
+BASE = os.environ.get("VOF_DIR") or (sys.argv[1] if len(sys.argv) > 1 else r"G:\Mi unidad\VOF CAMP")
+ORD = os.path.join(BASE, "ORDENES")
+SAL = os.path.join(BASE, "RESULTADO", "fotos_verificacion.xlsx")
+if EN_NUBE:                                         # repo público: el log no muestra órdenes ni nombres
+    class _Tapar:
+        NUM = re.compile(r"\b\d{6,}\b")
+        NOM = re.compile(r"\b[A-ZÁÉÍÓÚÑ]{2,}(?:\s+[A-ZÁÉÍÓÚÑ]{2,}){2,}\b")
+        def __init__(self, s): self.s = s
+        def write(self, t): return self.s.write(self.NOM.sub("[nombre]", self.NUM.sub("######", t)))
+        def __getattr__(self, k): return getattr(self.s, k)
+    sys.stdout, sys.stderr = _Tapar(sys.stdout), _Tapar(sys.stderr)
+MINUTOS = float(os.environ.get("MINUTOS", "24"))          # tiempo de trabajo por vuelta
+COLS = ["Orden", "Fecha acta", "Técnico", "Medidor acta", "Medidor en foto", "Bolsa acta", "Bolsa en foto",
+        "Resultado", "Fotos revisadas", "Revisado"]
+
+# mano de obra de instalación de medidor (texto de TRABAJOS EJECUTADOS del acta)
+RE_INST = re.compile(r"INST\.?\s*(COMPLETA|MEDIDOR|ACTDA Y MEDIDOR|CAJA Y MEDIDOR)|CAMBIO DE MEDIDOR|"
+                     r"INSTALACION(/CAMBIO)? DE MEDIDOR|NORMALIZACION CON\s+MEDIDOR", re.I)
+
+
+def _pdf(ruta):
+    import pymupdf
+    return pymupdf.open(ruta)
+
+
+def datos_acta(ruta):
+    """Del acta: ¿tiene mano de obra de instalación? número del medidor instalado y de la bolsa."""
+    d = _pdf(ruta)
+    tx = "\n".join(d[i].get_text() for i in range(min(3, len(d))))
+    d.close()
+    up = tx.upper()
+    i0 = up.find("TRABAJOS EJECUT")
+    i1 = up.find("MATERIAL INSTALADO", i0 + 1) if i0 >= 0 else -1
+    trab = up[i0: i1 if i1 > 0 else i0 + 1500] if i0 >= 0 else ""
+    r = {"inst": bool(RE_INST.search(trab)), "medidor": "", "bolsa": "", "fecha": "", "tecnico": ""}
+    i = up.find("DATOS DEL MEDIDOR INSTALADO")
+    if i >= 0:
+        tramo = up[i: i + 400]
+        m = re.search(r"PROTOCOLO\s*\n\s*(SI|NO)?\s*\n?\s*([0-9A-Z\-]{5,})", tramo)
+        if m and re.search(r"\d{4,}", m.group(2)):
+            r["medidor"] = m.group(2).strip("-")
+    m = re.search(r"MATERIAL SERIADO INSTALADO\s*\n([^\n]*)", up)
+    if m:
+        for s in re.split(r"\s*-\s*|\s+", m.group(1)):
+            if re.fullmatch(r"B[A-Z]{1,3}\d{4,}", s):
+                r["bolsa"] = s
+    m = re.search(r"FECHA:\s*(\d{1,2}/\d{1,2}/\d{4})", up)
+    r["fecha"] = m.group(1) if m else ""
+    m = re.search(r"TECNICO:\s*([A-ZÁÉÍÓÚÑ ]+?)(?:;|\s{2,}|\n|CT:|MT:|$)", up)
+    r["tecnico"] = m.group(1).strip() if m else ""
+    return r
+
+
+def _limpio(t):
+    t = re.sub(r"[^A-Z0-9]", "", t.upper())
+    return t
+
+
+def _norm_dig(t):
+    """Confusiones típicas del OCR al leer números."""
+    return t.translate(str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|": "1",
+                                      "Z": "2", "S": "5", "B": "8", "G": "6", "T": "7"}))
+
+
+def _aparece(objetivo, texto):
+    """¿El número aparece en el texto? Permite 1 carácter mal leído (8+ cifras) y prefijo de letras dudoso."""
+    if not objetivo:
+        return False
+    obj = _limpio(objetivo)
+    letras = re.match(r"[A-Z]*", obj).group(0)
+    dig = obj[len(letras):]
+    t = _norm_dig(_limpio(texto))
+    dig = _norm_dig(dig)
+    if len(dig) < 5:
+        return False
+    if dig in t:
+        return True
+    tol = 1 if len(dig) >= 7 else 0
+    n = len(dig)
+    for k in range(len(t) - n + 1):
+        if sum(a != b for a, b in zip(dig, t[k:k + n])) <= tol:
+            return True
+    return False
+
+
+def revisar(ruta):
+    """Revisa una acta. Devuelve la fila del resultado (o None si no aplica)."""
+    import pytesseract
+    from PIL import Image, ImageOps
+    orden = os.path.splitext(os.path.basename(ruta))[0]
+    try:
+        a = datos_acta(ruta)
+    except Exception as e:
+        return {"Orden": orden, "Resultado": f"ERROR leyendo acta: {str(e)[:60]}"}
+    if not a["inst"] or not a["medidor"]:
+        return {"Orden": orden, "_no_aplica": True}
+    buscar = {"med": a["medidor"], "bol": a["bolsa"]}
+    hallado = {"med": False, "bol": not a["bolsa"]}
+    d = _pdf(ruta)
+    imgs, vistos = [], set()
+    for p in range(1, len(d)):                         # las fotos van de la página 2 en adelante
+        for info in d[p].get_image_info(xrefs=True):
+            x = info.get("xref")
+            if not x or x in vistos:
+                continue
+            vistos.add(x)
+            b = info["bbox"]
+            if (b[2] - b[0]) < 120 or (b[3] - b[1]) < 90:  # logos e iconos
+                continue
+            imgs.append(x)
+    from pyzbar.pyzbar import decode as _dec, ZBarSymbol
+    _SIM = [ZBarSymbol.CODE128, ZBarSymbol.CODE39, ZBarSymbol.CODE93, ZBarSymbol.EAN13, ZBarSymbol.I25, ZBarSymbol.QRCODE]
+    decode = lambda g: _dec(g, symbols=_SIM)
+    n_fotos, guardadas = 0, []
+    # 1) códigos de barras (el medidor y la bolsa traen el número con código de barras): rápido y seguro
+    for x in imgs:
+        if all(hallado.values()):
+            break
+        try:
+            im = Image.open(io.BytesIO(d.extract_image(x)["image"])).convert("L")
+        except Exception:
+            continue
+        n_fotos += 1
+        guardadas.append(im)
+        lado = max(im.size)
+        for esc in ((1.0, 0.5) if lado > 1400 else (1.0, 2.0)):
+            g = im if esc == 1.0 else im.resize((int(im.width * esc), int(im.height * esc)))
+            for ang in (0, 90):
+                try:
+                    codigos = " ".join(c.data.decode("latin-1") for c in decode(g.rotate(ang, expand=True) if ang else g))
+                except Exception:
+                    codigos = ""
+                for k in hallado:
+                    if not hallado[k] and _aparece(buscar[k], codigos):
+                        hallado[k] = True
+            if all(hallado.values()):
+                break
+    # 2) lo que falte, por lectura de texto (Tesseract), derechas y giradas
+    for angulos in ((0,), (90, 270)):
+        for im in guardadas:
+            if all(hallado.values()):
+                break
+            lado = max(im.size)
+            g = im.resize((int(im.width * 1400 / lado), int(im.height * 1400 / lado))) if lado != 1400 else im
+            g = ImageOps.autocontrast(g)
+            for ang in angulos:
+                txt = pytesseract.image_to_string(g.rotate(ang, expand=True) if ang else g, config="--psm 11")
+                for k in hallado:
+                    if not hallado[k] and _aparece(buscar[k], txt):
+                        hallado[k] = True
+                if all(hallado.values()):
+                    break
+    d.close()
+    med = "SÍ" if hallado["med"] else "NO SE VE"
+    bol = "NO APLICA" if not a["bolsa"] else ("SÍ" if hallado["bol"] else "NO SE VE")
+    res = "OK" if med == "SÍ" and bol in ("SÍ", "NO APLICA") else "REVISAR"
+    return {"Orden": orden, "Fecha acta": a["fecha"], "Técnico": a["tecnico"], "Medidor acta": a["medidor"],
+            "Medidor en foto": med, "Bolsa acta": a["bolsa"] or "—", "Bolsa en foto": bol, "Resultado": res,
+            "Fotos revisadas": n_fotos, "Revisado": datetime.datetime.now().strftime("%d/%m/%Y %H:%M")}
+
+
+def cargar_previo():
+    import pandas as pd
+    if os.path.exists(SAL):
+        try:
+            df = pd.read_excel(SAL, sheet_name="Fotos", dtype=str).fillna("")
+            na = pd.read_excel(SAL, sheet_name="No aplica", dtype=str).fillna("") \
+                if "No aplica" in pd.ExcelFile(SAL).sheet_names else pd.DataFrame(columns=["Orden"])
+            return df, set(na["Orden"])
+        except Exception as e:
+            print("No pude leer el resultado anterior:", e)
+    return pd.DataFrame(columns=COLS), set()
+
+
+def guardar(df, no_aplica):
+    import pandas as pd
+    from openpyxl.styles import PatternFill, Font
+    os.makedirs(os.path.dirname(SAL), exist_ok=True)
+    df = df.drop_duplicates("Orden", keep="last").sort_values("Orden", ascending=False)
+    res = pd.DataFrame([["Revisadas (con instalación de medidor)", len(df)],
+                        ["OK (medidor y bolsa en la foto)", int((df["Resultado"] == "OK").sum())],
+                        ["Revisar (no se ve el número en las fotos)", int((df["Resultado"] == "REVISAR").sum())],
+                        ["Actas sin instalación de medidor (no aplica)", len(no_aplica)],
+                        ["Última vuelta", datetime.datetime.now().strftime("%d/%m/%Y %H:%M")]],
+                       columns=["Dato", "Valor"])
+    tmp = SAL[:-5] + "_tmp.xlsx"
+    with pd.ExcelWriter(tmp, engine="openpyxl") as w:
+        df[COLS].to_excel(w, sheet_name="Fotos", index=False)
+        res.to_excel(w, sheet_name="Resumen", index=False)
+        pd.DataFrame(sorted(no_aplica), columns=["Orden"]).to_excel(w, sheet_name="No aplica", index=False)
+        ws = w.book["Fotos"]
+        rojo, verde = PatternFill("solid", fgColor="F8D7DA"), PatternFill("solid", fgColor="D4EDDA")
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        for fila in ws.iter_rows(min_row=2):
+            for c in fila:
+                if c.value == "NO SE VE" or c.value == "REVISAR":
+                    c.fill = rojo
+                elif c.value in ("SÍ", "OK"):
+                    c.fill = verde
+        for ws in w.book.worksheets:
+            ws.freeze_panes = "A2"
+            ws.auto_filter.ref = ws.dimensions
+            for col in ws.columns:
+                ws.column_dimensions[col[0].column_letter].width = min(40, max(10, max(len(str(x.value or "")) for x in col) + 2))
+    os.replace(tmp, SAL)
+
+
+def main():
+    import pandas as pd
+    t0 = time.time()
+    if EN_NUBE:
+        import nube
+        nube.bajar_patron("RESULTADO", "fotos_verificacion.xlsx")
+    df, no_aplica = cargar_previo()
+    hechas = set(df["Orden"]) | no_aplica
+    locales = {f[:-4] for f in os.listdir(ORD) if f.lower().endswith(".pdf")} if os.path.isdir(ORD) else set()
+    if EN_NUBE:                                         # las que están en Drive y no en la caché se bajan al ir
+        en_drive = {a["nombre"][:-4]: a for a in nube.lista("ORDENES") if a["nombre"].lower().endswith(".pdf")}
+    else:
+        en_drive = {}
+    pend = sorted((locales | set(en_drive)) - hechas, reverse=True)   # las más nuevas primero
+    print(f"Actas: {len(locales | set(en_drive))} | ya revisadas: {len(hechas)} | pendientes: {len(pend)}")
+    filas, nuevas_na, n = [], set(), 0
+    limite = t0 + MINUTOS * 60
+
+    def ruta_de(o):
+        r = os.path.join(ORD, f"{o}.pdf")
+        if not os.path.exists(r) and o in en_drive:
+            nube.bajar("ORDENES", en_drive[o])
+        return r
+
+    with ProcessPoolExecutor(max_workers=max(2, os.cpu_count() or 2)) as ex:
+        futs, it = {}, iter(pend)
+        def lanzar():
+            for o in it:
+                if time.time() > limite:
+                    return
+                try:
+                    futs[ex.submit(revisar, ruta_de(o))] = o
+                except Exception as e:
+                    print(f"  no pude traer {o}: {e}")
+                    continue
+                return
+        for _ in range(max(2, os.cpu_count() or 2) * 2):
+            lanzar()
+        while futs:
+            for f in as_completed(list(futs)):
+                o = futs.pop(f)
+                try:
+                    r = f.result()
+                except Exception as e:
+                    r = {"Orden": o, "Resultado": f"ERROR: {str(e)[:60]}"}
+                n += 1
+                if r.get("_no_aplica"):
+                    nuevas_na.add(o)
+                else:
+                    filas.append(r)
+                    print(f"  {o}: medidor {r.get('Medidor en foto', '?')} | bolsa {r.get('Bolsa en foto', '?')}", flush=True)
+                if n % 50 == 0:
+                    print(f"  … {n} actas revisadas en esta vuelta", flush=True)
+                lanzar()
+                break
+    df = pd.concat([df, pd.DataFrame(filas)], ignore_index=True).fillna("")
+    no_aplica |= nuevas_na
+    guardar(df, no_aplica)
+    quedan = len(pend) - n
+    print(f"\nEsta vuelta: {n} actas ({len(filas)} con instalación de medidor). Quedan pendientes: {max(0, quedan)}. "
+          f"Tiempo: {(time.time() - t0) / 60:.1f} min")
+    if EN_NUBE:
+        nube.llamar("robot_subir", ruta="RESULTADO", nombre="fotos_verificacion.xlsx",
+                    b64=__import__("base64").b64encode(open(SAL, "rb").read()).decode())
+        print("Resultado subido a Drive: RESULTADO/fotos_verificacion.xlsx")
+
+
+if __name__ == "__main__":
+    main()
