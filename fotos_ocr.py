@@ -163,6 +163,7 @@ def revisar(ruta):
                 break
     # 2) lo que falte, por lectura de texto (Tesseract), derechas y giradas (máx. ~2 min por acta)
     tope = time.time() + 120
+    puntos = {}
     for angulos in ((0,), (90, 270)):
         for im in guardadas:
             if all(hallado.values()) or time.time() > tope:
@@ -172,10 +173,34 @@ def revisar(ruta):
             g = ImageOps.autocontrast(g)
             for ang in angulos:
                 txt = pytesseract.image_to_string(g.rotate(ang, expand=True) if ang else g, config="--psm 11")
+                if ang == 0:
+                    puntos[id(im)] = len(re.findall(r"\d", txt))       # fotos con más números = más probables
                 for k in hallado:
                     if not hallado[k] and _aparece(buscar[k], txt):
                         hallado[k] = True
                 if all(hallado.values()):
+                    break
+    # 2b) etiquetas pequeñas: se corta la foto en cuadritos, se agranda cada uno x5 y se leen solo números
+    tope = time.time() + float(os.environ.get("SEG_CUADROS", "180"))
+    for im in sorted(guardadas, key=lambda i: -puntos.get(id(i), 0)):
+        if all(hallado.values()) or time.time() > tope:
+            break
+        g = im
+        if max(g.size) > 900:
+            f_ = 900 / max(g.size)
+            g = g.resize((int(g.width * f_), int(g.height * f_)))
+        W, H = g.size
+        T, paso = 160, 80
+        for y in range(0, max(1, H - T + 1), paso):
+            if all(hallado.values()) or time.time() > tope:
+                break
+            for x in range(0, max(1, W - T + 1), paso):
+                c = ImageOps.autocontrast(g.crop((x, y, x + T, y + T)).resize((T * 4, T * 4), Image.LANCZOS))
+                txt = pytesseract.image_to_string(c, config="--psm 6 -c tessedit_char_whitelist=0123456789")
+                for k in hallado:
+                    if not hallado[k] and _aparece(buscar[k], txt):
+                        hallado[k] = True
+                if all(hallado.values()) or time.time() > tope:
                     break
     d.close()
     # 3) lo que todavía falte: la IA de imágenes (Gemini con las claves de la página) lee los seriales.
