@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parte: [0, 1, 2, 3]          # 4 robots de fotos al tiempo, cada uno con su parte de las órdenes
+        parte: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]   # 10 robots de fotos al tiempo, cada uno con su parte
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
@@ -38,7 +38,7 @@ jobs:
           VOF_DIR: vof
           MINUTOS: "330"
           PARTE: ${{ matrix.parte }}
-          PARTES: "4"
+          PARTES: "10"
           OMP_THREAD_LIMIT: "1"
           PYTHONUNBUFFERED: "1"
         run: python fotos_ocr.py
