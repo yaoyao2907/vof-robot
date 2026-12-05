@@ -1,0 +1,44 @@
+name: Reloj (lanza los robots cada 30 min)
+# Este flujo se queda prendido ~5 h 45 min. Cada :00 y :30 (6:00 a.m. a 10:30 p.m. hora Colombia)
+# lanza la "Corrida completa" (ligera, corrigiendo cobros) y "Verificar fotos" si no están corriendo.
+# Al terminar se vuelve a lanzar solo, así nunca se apaga. Repo público: no gasta minutos.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7 */3 * * *"      # respaldo: si el reloj se cayó, lo vuelve a prender
+concurrency:
+  group: reloj
+  cancel-in-progress: false
+permissions:
+  actions: write
+  contents: read
+jobs:
+  reloj:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - name: Cada 30 minutos lanzar los robots
+        run: |
+          fin=$(( $(date +%s) + 345*60 ))
+          corriendo () { gh api "repos/$R/actions/workflows/$1/runs?per_page=1" --jq '.workflow_runs[0].status // "completed"'; }
+          while [ $(date +%s) -lt $fin ]; do
+            h=$(TZ=America/Bogota date +%-H); m=$(TZ=America/Bogota date +%-M)
+            if [ $h -ge 6 ] && { [ $h -lt 22 ] || { [ $h -eq 22 ] && [ $m -le 40 ]; }; }; then
+              if [ "$(corriendo corrida.yml)" = completed ]; then
+                gh workflow run corrida.yml -R "$R" -f corregir_cobros=si -f modo=ligera && echo "$(TZ=America/Bogota date +%H:%M) lanzada la corrida"
+              else echo "$(TZ=America/Bogota date +%H:%M) la corrida sigue andando"; fi
+              if [ "$(corriendo fotos.yml)" = completed ]; then
+                gh workflow run fotos.yml -R "$R" && echo "$(TZ=America/Bogota date +%H:%M) lanzadas las fotos"
+              fi
+            fi
+            # dormir hasta el próximo :00 o :30
+            s=$(( 1800 - $(date +%s) % 1800 + 20 ))
+            [ $(( $(date +%s) + s )) -ge $fin ] && break
+            sleep $s
+          done
+      - name: Volver a prender el reloj
+        if: always()
+        run: gh workflow run reloj.yml -R "$R"
