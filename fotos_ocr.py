@@ -2,8 +2,9 @@
 Solo órdenes con mano de obra de INSTALACIÓN DE MEDIDOR: busca en las fotos del acta
   1) el número del medidor INSTALADO (el que está escrito en el acta)
   2) el número de la BOLSA DE CUSTODIA (material seriado instalado, p. ej. BMP029477)
-Trabaja ~25 min por vuelta: revisa las pendientes, guarda el resultado en Drive
-(VALIDACION DE FOTOS/fotos_verificacion.xlsx) y la siguiente vuelta sigue con las que falten.
+Lee con códigos de barras, RapidOCR (foto entera, partida en pedazos agrandados y girada) y Tesseract.
+En cada vuelta revisa primero las actas nuevas y después vuelve a mirar todas las que quedaron "REVISAR".
+Guarda el resultado en Drive (VALIDACION DE FOTOS/fotos_verificacion*.xlsx).
 Uso local:   python fotos_ocr.py "G:\\Mi unidad\\VOF CAMP"
 En la nube:  lo corre .github/workflows/fotos.yml (con nube.py para bajar/subir de Drive)."""
 import os, re, io, sys, time, datetime, warnings
@@ -105,6 +106,42 @@ def _aparece(objetivo, texto):
     return False
 
 
+_RAPID = None
+
+
+def _rapid(g):
+    """RapidOCR (modelos de PaddleOCR, gratis, en CPU): lee números pequeños y torcidos que Tesseract no ve.
+    Devuelve el texto leído ('' si no está instalado)."""
+    global _RAPID
+    if _RAPID is False:
+        return ""
+    try:
+        if _RAPID is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _RAPID = RapidOCR()
+        import numpy as np
+        r, _ = _RAPID(np.array(g.convert("RGB")))
+        return " ".join(x[1] for x in (r or []))
+    except ImportError:
+        _RAPID = False
+        return ""
+    except Exception:
+        return ""
+
+
+def _trozos(im, n=3, zoom=2):
+    """Parte la foto en n x n pedazos que se montan a la mitad (para no cortar el número) y agranda cada uno."""
+    from PIL import Image
+    W, H = im.size
+    tw, th = int(W / n * 1.5), int(H / n * 1.5)
+    xs = sorted({min(int(i * W / n), max(0, W - tw)) for i in range(n)})
+    ys = sorted({min(int(i * H / n), max(0, H - th)) for i in range(n)})
+    for y in ys:
+        for x in xs:
+            c = im.crop((x, y, min(W, x + tw), min(H, y + th)))
+            yield c.resize((c.width * zoom, c.height * zoom), Image.LANCZOS)
+
+
 def revisar(ruta):
     """Revisa una acta. Devuelve la fila del resultado (o None si no aplica)."""
     import pytesseract
@@ -163,8 +200,30 @@ def revisar(ruta):
                         hallado[k] = True
             if all(hallado.values()):
                 break
-    # 2) lo que falte, por lectura de texto (Tesseract), derechas y giradas (máx. ~2 min por acta)
-    tope = time.time() + 120
+    # 1b) RapidOCR: primero la foto entera, luego partida en pedazos agrandados x2 (medidor pequeño o lejos)
+    #     y por último girada 90°/270°. Lee bien números inclinados, que Tesseract casi nunca ve.
+    tope = time.time() + float(os.environ.get("SEG_RAPID", "300"))
+    for fase in ("entera", "trozos", "girada"):
+        for im in guardadas:
+            if all(hallado.values()) or time.time() > tope:
+                break
+            if fase == "entera":
+                partes = [im]
+            elif fase == "trozos":
+                partes = _trozos(im, 3, 2)
+            else:
+                partes = [im.rotate(90, expand=True), im.rotate(270, expand=True)]
+            for g in partes:
+                txt = _rapid(g)
+                for k in hallado:
+                    if not hallado[k] and _aparece(buscar[k], txt):
+                        hallado[k] = True
+                if all(hallado.values()) or time.time() > tope:
+                    break
+            if _RAPID is False:
+                break
+    # 2) lo que falte, por lectura de texto (Tesseract), derechas y giradas
+    tope = time.time() + float(os.environ.get("SEG_TESS", "90"))
     puntos = {}
     for angulos in ((0,), (90, 270)):
         for im in guardadas:
@@ -183,7 +242,7 @@ def revisar(ruta):
                 if all(hallado.values()):
                     break
     # 2b) etiquetas pequeñas: se corta la foto en cuadritos, se agranda cada uno x5 y se leen solo números
-    tope = time.time() + float(os.environ.get("SEG_CUADROS", "180"))
+    tope = time.time() + float(os.environ.get("SEG_CUADROS", "120"))
     for im in sorted(guardadas, key=lambda i: -puntos.get(id(i), 0)):
         if all(hallado.values()) or time.time() > tope:
             break
@@ -225,7 +284,7 @@ def revisar(ruta):
     return {"Orden": orden, "Fecha acta": a["fecha"], "Técnico": a["tecnico"], "Medidor acta": a["medidor"],
             "Medidor en foto": med, "Bolsa acta": a["bolsa"] or "—", "Bolsa en foto": bol, "Resultado": res,
             "Fotos revisadas": n_fotos, "Revisado": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
-            "Revisado con IA": "SI2" if ia_ok else "T2"}
+            "Revisado con IA": ("SI2" if por_ia else "R3")}   # R3: Tesseract + RapidOCR por pedazos
 
 
 def ordenes_del_mes():
@@ -297,8 +356,7 @@ def cargar_previo():
         else:
             if "Revisado con IA" not in df.columns:
                 df["Revisado con IA"] = ""
-            ok = ~((df["Resultado"] == "REVISAR") & (~df["Revisado con IA"].isin(["SI2", "T2"])))
-            otros |= set(df.loc[ok, "Orden"]) | na
+            otros |= set(df.loc[df["Resultado"] == "OK", "Orden"]) | na   # las "REVISAR" se vuelven a mirar
     return propio, na_propio, otros
 
 
@@ -346,10 +404,10 @@ def main():
     objetivo = ordenes_del_mes()
     if EN_NUBE and "Revisado con IA" not in df.columns:
         df["Revisado con IA"] = ""
-    if EN_NUBE:                                       # las que quedaron "REVISAR" sin IA se repasan con la IA
-        rep_ = (df["Resultado"] == "REVISAR") & (~df["Revisado con IA"].isin(["SI2", "T2"]))    # SI2: ya pasó por la IA nueva
-        df = df[~rep_]
-    hechas = set(df["Orden"]) | no_aplica | otros
+    # las que quedaron "REVISAR" (o con error) se vuelven a revisar en CADA vuelta, después de las nuevas.
+    # No se borran del resultado: si esta vuelta no alcanza a repasarlas, siguen como estaban.
+    repasar = set(df.loc[df["Resultado"] != "OK", "Orden"]) - otros
+    hechas = (set(df["Orden"]) - repasar) | no_aplica | otros
     locales = {f[:-4] for f in os.listdir(ORD) if f.lower().endswith(".pdf")} if os.path.isdir(ORD) else set()
     if EN_NUBE:                                         # las que están en Drive y no en la caché se bajan al ir
         en_drive = {a["nombre"][:-4]: a for a in nube.lista("ORDENES") if a["nombre"].lower().endswith(".pdf")}
@@ -365,14 +423,20 @@ def main():
         locales = {o for o in locales if os.path.getmtime(os.path.join(ORD, f"{o}.pdf")) >= corte}
         en_drive = {o: a for o, a in en_drive.items() if a.get("t", 0) / 1000 >= corte}
     pend = sorted((locales | set(en_drive)) - hechas, reverse=True)
+    pend = [o for o in pend if o not in repasar] + [o for o in pend if o in repasar]   # primero las nuevas
     if PARTES > 1:                                   # se reparten por el último dígito de la orden
         pend = [o for o in pend if int(re.sub(r"\D", "", o) or 0) % PARTES == PARTE]
         print(f"Robot de fotos {PARTE + 1} de {PARTES}: me tocan {len(pend)}")   # las más nuevas primero
-    print(f"Actas: {len(locales | set(en_drive))} | ya revisadas: {len(hechas)} | pendientes: {len(pend)}")
+    print(f"Actas: {len(locales | set(en_drive))} | ya revisadas: {len(hechas)} | pendientes: {len(pend)} "
+          f"(de ellas {sum(o in repasar for o in pend)} 'REVISAR' que se vuelven a mirar)")
     filas, nuevas_na, n, viejos = [], set(), 0, set()
     limite = t0 + MINUTOS * 60
     # primero las que ya están aquí (caché); de Drive se bajan pocas por vuelta (son pesadas)
-    pend = [o for o in pend if o in locales] + [o for o in pend if o not in locales][:int(os.environ.get("MAX_DRIVE", "100000"))]
+    md = int(os.environ.get("MAX_DRIVE", "100000"))
+    nue = [o for o in pend if o not in repasar]
+    rep = [o for o in pend if o in repasar]
+    pend = ([o for o in nue if o in locales] + [o for o in nue if o not in locales][:md] +
+            [o for o in rep if o in locales] + [o for o in rep if o not in locales][:md])
 
     def subir():
         if EN_NUBE:

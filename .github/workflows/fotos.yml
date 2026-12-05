@@ -29,7 +29,7 @@ jobs:
           key: actas-${{ github.run_id }}
           restore-keys: actas-
       - run: sudo apt-get install -y -qq tesseract-ocr libzbar0 > /dev/null
-      - run: pip install -r requirements.txt pytesseract pyzbar
+      - run: pip install -r requirements.txt pytesseract pyzbar rapidocr_onnxruntime
       - name: Revisar fotos
         env:
           TZ: America/Bogota
