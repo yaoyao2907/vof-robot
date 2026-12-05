@@ -14,7 +14,9 @@ EN_NUBE = bool(os.environ.get("PUENTE_URL"))
 BASE = os.environ.get("VOF_DIR") or (sys.argv[1] if len(sys.argv) > 1 else r"G:\Mi unidad\VOF CAMP")
 ORD = os.path.join(BASE, "ORDENES")
 CARPETA = "VALIDACION DE FOTOS"                    # G:\Mi unidad\VOF CAMP\VALIDACION DE FOTOS
-SAL = os.path.join(BASE, CARPETA, "fotos_verificacion.xlsx")
+PARTE, PARTES = int(os.environ.get("PARTE", "0")), int(os.environ.get("PARTES", "1"))
+NOMBRE = "fotos_verificacion.xlsx" if PARTES == 1 else f"fotos_verificacion_parte{PARTE + 1}.xlsx"
+SAL = os.path.join(BASE, CARPETA, NOMBRE)                # cada robot de fotos escribe su propio archivo
 if EN_NUBE:                                         # repo público: el log no muestra órdenes ni nombres
     class _Tapar:
         NUM = re.compile(r"\b\d{6,}\b")
@@ -276,16 +278,28 @@ def leer_con_ia(imagenes):
 
 
 def cargar_previo():
-    import pandas as pd
-    if os.path.exists(SAL):
+    """Lo propio (este robot) y lo que ya hicieron los demás robots de fotos (para no repetir)."""
+    import pandas as pd, glob
+    propio, na_propio, otros = pd.DataFrame(columns=COLS), set(), set()
+    for ruta in glob.glob(os.path.join(BASE, CARPETA, "fotos_verificacion*.xlsx")):
+        if ruta.endswith("_tmp.xlsx"):
+            continue
         try:
-            df = pd.read_excel(SAL, sheet_name="Fotos", dtype=str).fillna("")
-            na = pd.read_excel(SAL, sheet_name="No aplica", dtype=str).fillna("") \
-                if "No aplica" in pd.ExcelFile(SAL).sheet_names else pd.DataFrame(columns=["Orden"])
-            return df, set(na["Orden"])
+            x = pd.ExcelFile(ruta)
+            df = pd.read_excel(x, sheet_name="Fotos", dtype=str).fillna("")
+            na = set(pd.read_excel(x, sheet_name="No aplica", dtype=str).fillna("")["Orden"]) \
+                if "No aplica" in x.sheet_names else set()
         except Exception as e:
-            print("No pude leer el resultado anterior:", e)
-    return pd.DataFrame(columns=COLS), set()
+            print("No pude leer un resultado anterior:", str(e)[:60])
+            continue
+        if os.path.abspath(ruta) == os.path.abspath(SAL):
+            propio, na_propio = df, na
+        else:
+            if "Revisado con IA" not in df.columns:
+                df["Revisado con IA"] = ""
+            ok = ~((df["Resultado"] == "REVISAR") & (~df["Revisado con IA"].isin(["SI2", "T2"])))
+            otros |= set(df.loc[ok, "Orden"]) | na
+    return propio, na_propio, otros
 
 
 def guardar(df, no_aplica):
@@ -327,15 +341,15 @@ def main():
     t0 = time.time()
     if EN_NUBE:
         import nube
-        nube.bajar_patron(CARPETA, "fotos_verificacion.xlsx")
-    df, no_aplica = cargar_previo()
+        nube.bajar_patron(CARPETA, "fotos_verificacion*.xlsx")
+    df, no_aplica, otros = cargar_previo()
     objetivo = ordenes_del_mes()
     if EN_NUBE and "Revisado con IA" not in df.columns:
         df["Revisado con IA"] = ""
     if EN_NUBE:                                       # las que quedaron "REVISAR" sin IA se repasan con la IA
         rep_ = (df["Resultado"] == "REVISAR") & (~df["Revisado con IA"].isin(["SI2", "T2"]))    # SI2: ya pasó por la IA nueva
         df = df[~rep_]
-    hechas = set(df["Orden"]) | no_aplica
+    hechas = set(df["Orden"]) | no_aplica | otros
     locales = {f[:-4] for f in os.listdir(ORD) if f.lower().endswith(".pdf")} if os.path.isdir(ORD) else set()
     if EN_NUBE:                                         # las que están en Drive y no en la caché se bajan al ir
         en_drive = {a["nombre"][:-4]: a for a in nube.lista("ORDENES") if a["nombre"].lower().endswith(".pdf")}
@@ -350,7 +364,10 @@ def main():
         corte = time.mktime((DESDE - datetime.timedelta(days=2)).timetuple())
         locales = {o for o in locales if os.path.getmtime(os.path.join(ORD, f"{o}.pdf")) >= corte}
         en_drive = {o: a for o, a in en_drive.items() if a.get("t", 0) / 1000 >= corte}
-    pend = sorted((locales | set(en_drive)) - hechas, reverse=True)   # las más nuevas primero
+    pend = sorted((locales | set(en_drive)) - hechas, reverse=True)
+    if PARTES > 1:                                   # se reparten por el último dígito de la orden
+        pend = [o for o in pend if int(re.sub(r"\D", "", o) or 0) % PARTES == PARTE]
+        print(f"Robot de fotos {PARTE + 1} de {PARTES}: me tocan {len(pend)}")   # las más nuevas primero
     print(f"Actas: {len(locales | set(en_drive))} | ya revisadas: {len(hechas)} | pendientes: {len(pend)}")
     filas, nuevas_na, n, viejos = [], set(), 0, set()
     limite = t0 + MINUTOS * 60
@@ -359,7 +376,7 @@ def main():
 
     def subir():
         if EN_NUBE:
-            nube.llamar("robot_subir", ruta=CARPETA, nombre="fotos_verificacion.xlsx",
+            nube.llamar("robot_subir", ruta=CARPETA, nombre=NOMBRE,
                         b64=__import__("base64").b64encode(open(SAL, "rb").read()).decode())
 
     def parcial():
@@ -416,7 +433,7 @@ def main():
     print(f"\nEsta vuelta: {n} actas ({len(filas)} con instalación de medidor). Quedan pendientes: {max(0, quedan)}. "
           f"Tiempo: {(time.time() - t0) / 60:.1f} min")
     try:
-        open(os.path.join(BASE, ".fotos_pendientes"), "w").write(str(max(0, quedan)))
+        open(os.path.join(BASE, f".fotos_pendientes{PARTE}"), "w").write(str(max(0, quedan)))
     except Exception:
         pass
     subir()
