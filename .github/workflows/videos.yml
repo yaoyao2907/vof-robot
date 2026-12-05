@@ -1,0 +1,38 @@
+name: Verificar videos (todo el historial)
+on:
+  workflow_dispatch:
+concurrency: videos
+jobs:
+  videos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Traer el navegador guardado
+        id: pw
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ hashFiles('requirements.txt') }}
+      - if: steps.pw.outputs.cache-hit != 'true'
+        run: python -m playwright install --with-deps chromium
+      - if: steps.pw.outputs.cache-hit == 'true'
+        run: python -m playwright install-deps chromium
+      - name: Revisar videos en el panel
+        env:
+          TZ: America/Bogota
+          SIPREM_USUARIO: ${{ secrets.SIPREM_USUARIO }}
+          SIPREM_CLAVE: ${{ secrets.SIPREM_CLAVE }}
+          SIPREM_EMPRESA: ${{ secrets.SIPREM_EMPRESA }}
+          PANEL_USUARIO: ${{ secrets.PANEL_USUARIO }}
+          PANEL_CLAVE: ${{ secrets.PANEL_CLAVE }}
+          PUENTE_URL: ${{ secrets.PUENTE_URL }}
+          PUENTE_ADMIN: ${{ secrets.PUENTE_ADMIN }}
+          MINUTOS: "25"
+          PYTHONUNBUFFERED: "1"
+        run: python videos_robot.py

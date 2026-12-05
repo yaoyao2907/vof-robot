@@ -30,6 +30,11 @@ jobs:
               if [ "$(corriendo corrida.yml)" = completed ]; then
                 gh workflow run corrida.yml -R "$R" -f corregir_cobros=si -f modo=completa && echo "$(TZ=America/Bogota date +%H:%M) lanzada la corrida"
               else echo "$(TZ=America/Bogota date +%H:%M) la corrida sigue andando"; fi
+              if [ $h -lt 21 ] || { [ $h -eq 21 ] && [ $m -le 10 ]; }; then      # videos: 6:00 a.m. a 9:00 p.m.
+                if [ "$(corriendo videos.yml)" = completed ]; then
+                  gh workflow run videos.yml -R "$R" && echo "$(TZ=America/Bogota date +%H:%M) lanzados los videos"
+                fi
+              fi
               if [ "$(corriendo fotos.yml)" = completed ]; then
                 gh workflow run fotos.yml -R "$R" && echo "$(TZ=America/Bogota date +%H:%M) lanzadas las fotos"
               fi
