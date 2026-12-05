@@ -131,7 +131,7 @@ def revisar(ruta):
                 continue
             vistos.add(x)
             b = info["bbox"]
-            if (b[2] - b[0]) < 120 or (b[3] - b[1]) < 90:  # logos e iconos
+            if (b[2] - b[0]) < 60 or (b[3] - b[1]) < 45:    # solo se saltan logos e iconos diminutos
                 continue
             imgs.append(x)
     from pyzbar.pyzbar import decode as _dec, ZBarSymbol
@@ -235,7 +235,7 @@ def leer_con_ia(imagenes):
     import base64
     import nube
     fotos = []
-    for im in imagenes[:36]:
+    for im in imagenes:                                # todas las fotos, del tamaño que sean
         g = im.copy()
         g.thumbnail((1280, 1280))
         b = io.BytesIO()
