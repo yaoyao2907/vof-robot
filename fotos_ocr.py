@@ -355,7 +355,7 @@ def main():
     filas, nuevas_na, n, viejos = [], set(), 0, set()
     limite = t0 + MINUTOS * 60
     # primero las que ya están aquí (caché); de Drive se bajan pocas por vuelta (son pesadas)
-    pend = [o for o in pend if o in locales] + [o for o in pend if o not in locales][:int(os.environ.get("MAX_DRIVE", "200"))]
+    pend = [o for o in pend if o in locales] + [o for o in pend if o not in locales][:int(os.environ.get("MAX_DRIVE", "100000"))]
 
     def subir():
         if EN_NUBE:
@@ -415,6 +415,10 @@ def main():
     quedan = len(pend) - n
     print(f"\nEsta vuelta: {n} actas ({len(filas)} con instalación de medidor). Quedan pendientes: {max(0, quedan)}. "
           f"Tiempo: {(time.time() - t0) / 60:.1f} min")
+    try:
+        open(os.path.join(BASE, ".fotos_pendientes"), "w").write(str(max(0, quedan)))
+    except Exception:
+        pass
     subir()
     print("Resultado guardado: VALIDACION DE FOTOS/fotos_verificacion.xlsx")
     os._exit(0)                                          # no esperar actas que quedaron a medias

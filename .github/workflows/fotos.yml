@@ -4,11 +4,14 @@ on:
     - cron: "15,45 11-23 * * *"
     - cron: "15,45 0-3 * * *"
   workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
 concurrency: fotos             # independiente del robot de SIPREM; nunca dos de fotos al tiempo
 jobs:
   fotos:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,7 +32,15 @@ jobs:
           PUENTE_URL: ${{ secrets.PUENTE_URL }}
           PUENTE_ADMIN: ${{ secrets.PUENTE_ADMIN }}
           VOF_DIR: vof
-          MINUTOS: "24"
+          MINUTOS: "330"
           OMP_THREAD_LIMIT: "1"
           PYTHONUNBUFFERED: "1"
         run: python fotos_ocr.py
+      - name: Si quedaron pendientes, seguir de una
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f vof/.fotos_pendientes ] && [ "$(cat vof/.fotos_pendientes)" -gt 0 ]; then
+            gh workflow run fotos.yml -R ${{ github.repository }} && echo "Quedan $(cat vof/.fotos_pendientes): sigo"
+          fi
