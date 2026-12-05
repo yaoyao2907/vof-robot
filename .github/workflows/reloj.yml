@@ -1,6 +1,6 @@
 name: Reloj (lanza los robots cada 30 min)
 # Este flujo se queda prendido ~5 h 45 min. Cada :00 y :30 (6:00 a.m. a 10:30 p.m. hora Colombia)
-# lanza la "Corrida completa" (ligera, corrigiendo cobros) y "Verificar fotos" si no están corriendo.
+# lanza la "Corrida completa" (completa: con videos y liberadas, corrigiendo cobros) y "Verificar fotos" si no están corriendo.
 # Al terminar se vuelve a lanzar solo, así nunca se apaga. Repo público: no gasta minutos.
 on:
   workflow_dispatch:
@@ -28,7 +28,7 @@ jobs:
             h=$(TZ=America/Bogota date +%-H); m=$(TZ=America/Bogota date +%-M)
             if [ $h -ge 6 ] && { [ $h -lt 22 ] || { [ $h -eq 22 ] && [ $m -le 40 ]; }; }; then
               if [ "$(corriendo corrida.yml)" = completed ]; then
-                gh workflow run corrida.yml -R "$R" -f corregir_cobros=si -f modo=ligera && echo "$(TZ=America/Bogota date +%H:%M) lanzada la corrida"
+                gh workflow run corrida.yml -R "$R" -f corregir_cobros=si -f modo=completa && echo "$(TZ=America/Bogota date +%H:%M) lanzada la corrida"
               else echo "$(TZ=America/Bogota date +%H:%M) la corrida sigue andando"; fi
               if [ "$(corriendo fotos.yml)" = completed ]; then
                 gh workflow run fotos.yml -R "$R" && echo "$(TZ=America/Bogota date +%H:%M) lanzadas las fotos"
