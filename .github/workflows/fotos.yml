@@ -51,3 +51,22 @@ jobs:
           if [ -f $f ] && [ "$(cat $f)" -gt 0 ]; then
             gh workflow run fotos.yml -R ${{ github.repository }} && echo "Quedan $(cat $f): sigo"
           fi
+  unir:
+    needs: fotos
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Unir los 10 archivos en uno solo
+        env:
+          PUENTE_URL: ${{ secrets.PUENTE_URL }}
+          PUENTE_ADMIN: ${{ secrets.PUENTE_ADMIN }}
+          VOF_DIR: vof
+          TZ: America/Bogota
+          PYTHONUNBUFFERED: "1"
+        run: python unir_fotos.py
