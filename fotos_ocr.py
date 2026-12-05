@@ -339,7 +339,9 @@ def leer_con_ia(imagenes):
 def cargar_previo():
     """Lo propio (este robot) y lo que ya hicieron los demás robots de fotos (para no repetir)."""
     import pandas as pd, glob
+    global REVISAR_TODAS
     propio, na_propio, otros = pd.DataFrame(columns=COLS), set(), set()
+    ok_todas, rev = set(), set()
     for ruta in glob.glob(os.path.join(BASE, CARPETA, "fotos_verificacion*.xlsx")):
         if ruta.endswith("_tmp.xlsx"):
             continue
@@ -351,15 +353,19 @@ def cargar_previo():
         except Exception as e:
             print("No pude leer un resultado anterior:", str(e)[:60])
             continue
+        ok_todas |= set(df.loc[df["Resultado"] == "OK", "Orden"])
+        rev |= set(df.loc[df["Resultado"] != "OK", "Orden"])
         if os.path.abspath(ruta) == os.path.abspath(SAL):
             propio, na_propio = df, na
         else:
             if "Revisado con IA" not in df.columns:
                 df["Revisado con IA"] = ""
             otros |= set(df.loc[df["Resultado"] == "OK", "Orden"]) | na   # las "REVISAR" se vuelven a mirar
+    REVISAR_TODAS = rev - ok_todas                 # mismas para todos los ayudantes (reparto parejo)
     return propio, na_propio, otros
 
 
+REVISAR_TODAS = set()
 def guardar(df, no_aplica):
     import pandas as pd
     from openpyxl.styles import PatternFill, Font
@@ -406,7 +412,7 @@ def main():
         df["Revisado con IA"] = ""
     # las que quedaron "REVISAR" (o con error) se vuelven a revisar en CADA vuelta, después de las nuevas.
     # No se borran del resultado: si esta vuelta no alcanza a repasarlas, siguen como estaban.
-    repasar = set(df.loc[df["Resultado"] != "OK", "Orden"]) - otros
+    repasar = (set(df.loc[df["Resultado"] != "OK", "Orden"]) - otros) | REVISAR_TODAS
     hechas = (set(df["Orden"]) - repasar) | no_aplica | otros
     locales = {f[:-4] for f in os.listdir(ORD) if f.lower().endswith(".pdf")} if os.path.isdir(ORD) else set()
     if EN_NUBE:                                         # las que están en Drive y no en la caché se bajan al ir
@@ -424,9 +430,11 @@ def main():
         en_drive = {o: a for o, a in en_drive.items() if a.get("t", 0) / 1000 >= corte}
     pend = sorted((locales | set(en_drive)) - hechas, reverse=True)
     pend = [o for o in pend if o not in repasar] + [o for o in pend if o in repasar]   # primero las nuevas
-    if PARTES > 1:                                   # se reparten por el último dígito de la orden
-        pend = [o for o in pend if int(re.sub(r"\D", "", o) or 0) % PARTES == PARTE]
-        print(f"Robot de fotos {PARTE + 1} de {PARTES}: me tocan {len(pend)}")   # las más nuevas primero
+    if PARTES > 1:                                   # reparto parejo: se reparten como cartas, una a cada uno
+        total = len(pend)                            # (nuevas y REVISAR quedan igual de repartidas)
+        pend = [o for i, o in enumerate(pend) if i % PARTES == PARTE]
+        print(f"Ayudante de fotos {PARTE + 1} de {PARTES}: de {total} pendientes me tocan {len(pend)} "
+              f"({sum(o in repasar for o in pend)} REVISAR)")
     print(f"Actas: {len(locales | set(en_drive))} | ya revisadas: {len(hechas)} | pendientes: {len(pend)} "
           f"(de ellas {sum(o in repasar for o in pend)} 'REVISAR' que se vuelven a mirar)")
     filas, nuevas_na, n, viejos = [], set(), 0, set()
